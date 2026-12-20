@@ -36,13 +36,15 @@
 | **1.7.2** | **54 子布局（每方 27、12 型，甲/楯 移除）+ 射吃子可越子 + 兵「冲锋/三连」两开关（默认关）** | `243596b` |
 | 1.7.1 | 62 子布局（14 型）+ 射穿子前的规则 | `bd66678` |
 
-> **2.4.0 桌面版已经 `probe_exe.py` 冒活**（数据目录创建 + 进程存活），并作为 GitHub Release `v2.4.0` 附件发布。
+> **2.4.0 桌面版已经 `probe_exe.py` 探活**（数据目录创建 + 进程存活），并作为 GitHub Release `v2.4.0` 附件发布：
+> https://github.com/Jinny168/xionghan-chess/releases/tag/v2.4.0
+> 远端附件名：`xionghan-chess-2.4.0-windows-desktop.exe` 与 `xionghan-chess-2.4.0-windows-desktop.exe.sha256`（GitHub 资产名使用 ASCII；本地构建名为 `匈漢象棋-2.4.0-桌面版.exe`）。
 
 ### 当前交付（2026-12-20 · v2.4.0）
 
 | 产物 | 字节数 | 指纹 | 备注 |
 |---|---|---|---|
-| `匈漢象棋-2.4.0-桌面版.exe` | **61,978,957 B** | `FileVersion/ProductVersion 2.4.0.0`；SHA256 `9A12636B908B51408F79C0A15AD8330F7140FED8962060FDA72E1B3F03E989DC` | onefile，`EXE_PROBE_OK` |
+| `匈漢象棋-2.4.0-桌面版.exe`（远端：`xionghan-chess-2.4.0-windows-desktop.exe`） | **61,978,957 B** | `FileVersion/ProductVersion 2.4.0.0`；SHA256 `9A12636B908B51408F79C0A15AD8330F7140FED8962060FDA72E1B3F03E989DC` | onefile，`EXE_PROBE_OK` |
 
 ### 历史交付（2026-11-11 · v2.0.3）
 

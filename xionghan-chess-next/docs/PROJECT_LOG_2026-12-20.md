@@ -39,7 +39,10 @@
 - 构建：`packaging/build_windows.ps1` → `release/匈漢象棋-2.4.0-桌面版.exe`
 - 体积：61,978,957 B；版本资源：FileVersion / ProductVersion `2.4.0.0`，FileDescription「匈汉象棋 2.4.0 桌面版」
 - SHA256：`9A12636B908B51408F79C0A15AD8330F7140FED8962060FDA72E1B3F03E989DC`（单次构建指纹，exe 非字节可复现）
-- 发布：GitHub `Jinny168/xionghan-chess` → Tag `v2.4.0` / Release `v2.4.0`，附件为该 EXE；说明见 `release/README.md` 与 `docs/CHANGELOG_2.4.0.md`。
+- 发布：GitHub `Jinny168/xionghan-chess` → Tag `v2.4.0` / Release `v2.4.0`（https://github.com/Jinny168/xionghan-chess/releases/tag/v2.4.0）
+  - 附件：`xionghan-chess-2.4.0-windows-desktop.exe`（61,978,957 B，GitHub 资产名使用 ASCII，本地构建文件名为 `匈漢象棋-2.4.0-桌面版.exe`）
+  - 校验附件：`xionghan-chess-2.4.0-windows-desktop.exe.sha256`
+  - Release 说明与 `release/README.md`、`docs/CHANGELOG_2.4.0.md` 一致。
 
 ## 5. 远程同步
 
