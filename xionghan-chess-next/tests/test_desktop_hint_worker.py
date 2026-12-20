@@ -87,15 +87,26 @@ def test_hint_path_has_no_network_or_storage_primitives() -> None:
 
 
 def test_hint_worker_is_kept_alive_by_the_window() -> None:
-    """在飞的 worker 必须被强引用。
+    """在飞的 worker 必须被强引用，且按「集合保活 → 回调落地后摘除」治理。
 
     实测踩过：`QThreadPool.start(worker)` 之后局部变量出作用域，worker 的 Python 包装
     被回收 → 它身上的 `signals` 子对象跟着销毁 → 连接**静默失效**（不报错、不回调，
-    表现为"按了提示没反应"）。AI 那条路径靠 bound method 侥幸躲过，lambda 连接躲不过。
+    表现为"按了提示没反应"）。单槽版本连按两次会顶掉旧引用（TODO G2c 未决），
+    现与 `_pending_http` 同构：集合持有、落地清理、清理槽最后连接。
     """
     body = APP.read_text(encoding="utf-8")
     block = body.split("def show_move_hint", 1)[1].split("\n    def ", 1)[0]
-    assert "self._hint_worker = worker" in block, "worker 没被保住引用：提示回调会静默丢失"
+    assert "self._hint_workers.add(worker)" in block, "worker 没被保住引用：提示回调会静默丢失"
+    assert "self._hint_worker = worker" not in block, "还在用单槽保活：连发两次会顶掉旧 worker"
+    assert block.count("connect(self._discard_hint_worker)") == 2, "finished / failed 都必须在落地时摘除"
+    # 清理槽必须排在用户回调之后：它一跑就释放最后一个强引用（同 `_discard_http_worker` 契约）。
+    assert block.rindex("connect(self._discard_hint_worker)") > block.index("_apply_move_hint"), (
+        "清理槽连在了用户回调之前：结果还没画，worker 就被放掉了"
+    )
+    discard = body.split("def _discard_hint_worker", 1)[1].split("\n    def ", 1)[0]
+    assert "self.sender()" in discard and "self._hint_workers.discard(worker)" in discard
+    close = body.split("def closeEvent", 1)[1].split("\ndef ", 1)[0]
+    assert "self._hint_workers.clear()" in close, "关窗时没有释放提示 worker 引用"
 
 
 def test_hint_result_is_validated_against_the_current_position() -> None:

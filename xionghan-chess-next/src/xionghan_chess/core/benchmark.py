@@ -299,210 +299,194 @@ def time_stats(values: Sequence[float]) -> dict[str, float | int]:
     }
 
 
-def benchmark_match(
-    level_a: Difficulty | str = Difficulty.MASTER,
-    level_b: Difficulty | str = Difficulty.HARD,
-    games: int = 50,
-    profile: str = "traditional",
-    max_plies: int = 240,
-    seed: int = 0,
-    time_scale: float = 1.0,
-    a_simulations: int | None = None,
-    a_config: SearchConfig | None = None,
-    b_config: SearchConfig | None = None,
-    book: Sequence[Opening] | None = None,
-    position_builder: PositionBuilder | None = None,
-    initial_minutes: int = 10,
-    on_game: GameHook | None = None,
-    start_game: int = 0,
-    total_games: int | None = None,
+
+def _empty_tally() -> dict[str, Any]:
+    """跨局累计的诊断账本；字段与报告返回值一一对应。"""
+    return {
+        "a_move_times": [],
+        "b_move_times": [],
+        "a_clean_times": [],
+        "b_clean_times": [],
+        "zero_depth": {"a": 0, "b": 0},
+        "zero_depth_reasons": {"a": {"wall": 0, "nodes": 0, "cancel": 0}, "b": {"wall": 0, "nodes": 0, "cancel": 0}},
+        "bound_reasons": {"a": {"wall": 0, "nodes": 0, "cancel": 0}, "b": {"wall": 0, "nodes": 0, "cancel": 0}},
+        "total_moves": {"a": 0, "b": 0},
+    }
+
+
+def _play_benchmark_game(
+    game_index: int,
+    game: Game,
+    a_color: Color,
+    *,
+    level_a: Difficulty,
+    level_b: Difficulty,
+    max_plies: int,
+    seed: int,
+    time_scale: float,
+    a_simulations: int | None,
+    a_config: SearchConfig | None,
+    b_config: SearchConfig | None,
+    tally: dict[str, Any],
+) -> MatchResult:
+    """跑完单局（含颜色互换、MCTS 分支、失误分类与静态裁决），同时累加全局账本。"""
+    totals = {"a": 0.0, "b": 0.0}
+    game_times: dict[str, list[float]] = {"a": [], "b": []}
+    game_clean: dict[str, list[float]] = {"a": [], "b": []}
+    game_bound = {"a": {"wall": 0, "nodes": 0, "cancel": 0}, "b": {"wall": 0, "nodes": 0, "cancel": 0}}
+    game_zero = {"a": {"wall": 0, "nodes": 0, "cancel": 0}, "b": {"wall": 0, "nodes": 0, "cancel": 0}}
+    game_moves = {"a": 0, "b": 0}
+    game_depths: dict[str, list[int]] = {"a": [], "b": []}
+    game_zero_flags: dict[str, list[bool]] = {"a": [], "b": []}
+    game_gaps: dict[str, list[float]] = {"a": [], "b": []}
+    game_blunders = {"a": 0, "b": 0}
+    game_hangs = {"a": 0, "b": 0}
+    streak = {"a": 0, "b": 0}
+    max_streak = {"a": 0, "b": 0}
+    seen_hung: dict[str, set[str]] = {"a": set(), "b": set()}
+    avoid_streak = {"a": 0, "b": 0}
+    avoid_max = {"a": 0, "b": 0}
+    avoid_count = {"a": 0, "b": 0}
+    for ply in range(max_plies):
+        if game.state.finished:
+            break
+        is_a = game.state.turn is a_color
+        side = "a" if is_a else "b"
+        started = time.perf_counter()
+        clean = True
+        engine: ChessAI | None = None
+        if is_a and a_simulations is not None:
+            # 固定模拟次数：A 方走 MCTS，评分器借 B 方实例的 SEE（与档位无关）。
+            scorer = ChessAI(level_b, config=b_config)._see_score
+            move = MCTS(
+                simulations=a_simulations, seed=seed + game_index * max_plies + ply, root_score=scorer
+            ).choose_move(game)
+            game_zero_flags[side].append(False)
+        else:
+            level, config = (level_a, a_config) if is_a else (level_b, b_config)
+            engine = ChessAI(level, seed=seed + game_index * max_plies + ply, config=config, time_scale=time_scale)
+            move = engine.choose_move(game)
+            clean = engine.bound_reason is None
+            game_depths[side].append(engine.completed_depth)
+            tally["total_moves"][side] += 1
+            game_moves[side] += 1
+            game_zero_flags[side].append(engine.zero_depth_moves > 0)
+            if engine.zero_depth_moves:
+                tally["zero_depth"][side] += engine.zero_depth_moves
+                reason = engine.zero_depth_reason or "wall"
+                tally["zero_depth_reasons"][side][reason] += 1
+                game_zero[side][reason] += 1
+            if engine.bound_reason is not None:
+                tally["bound_reasons"][side][engine.bound_reason] += 1
+                game_bound[side][engine.bound_reason] += 1
+        if move is not None and engine is not None and engine.root_scores:
+            best_score = engine.root_scores[0][0]
+            chosen = next((score for score, item, _ in engine.root_scores if item.key() == move.key()), best_score)
+            game_gaps[side].append(max(0.0, float(best_score - chosen)))
+        elapsed = time.perf_counter() - started
+        bucket = tally["a_move_times"] if is_a else tally["b_move_times"]
+        bucket.append(elapsed)
+        game_times[side].append(elapsed)
+        if clean:
+            (tally["a_clean_times"] if is_a else tally["b_clean_times"]).append(elapsed)
+            game_clean[side].append(elapsed)
+        totals[side] += elapsed
+        if move is None:
+            break
+        mover_color = game.state.turn
+        eval_before = engine._evaluate(game, mover_color) if engine is not None else 0.0
+        # 一手棋的失误分类（漏杀用走子前局面枚举）与走子都在这里完成。
+        blunder, hung_ids = _classify_blunder(game, move)
+        hang = bool(hung_ids)
+        avoidable_here = False
+        if hang and abs(eval_before) <= 300:
+            new_ids = hung_ids - seen_hung[side]
+            if new_ids:
+                avoidable_here = True
+        seen_hung[side].update(hung_ids)
+        if blunder is not None:
+            game_blunders[side] += 1
+            if blunder == "hang":
+                game_hangs[side] += 1
+            streak[side] += 1
+            max_streak[side] = max(max_streak[side], streak[side])
+        else:
+            streak[side] = 0
+        if avoidable_here:
+            avoid_count[side] += 1
+            avoid_streak[side] += 1
+            avoid_max[side] = max(avoid_max[side], avoid_streak[side])
+        else:
+            avoid_streak[side] = 0
+    adjudicated = not game.state.finished
+    winner = game.state.winner
+    if adjudicated:
+        score = ChessAI(level_b)._evaluate(game, Color.RED)
+        winner = Color.RED if score > 100 else Color.BLACK if score < -100 else None
+    return MatchResult(
+        game_index + 1,
+        a_color.value,
+        winner.value if winner else None,
+        adjudicated,
+        len(game.state.history),
+        totals["a"],
+        totals["b"],
+        game_times["a"],
+        game_times["b"],
+        game_clean["a"],
+        game_clean["b"],
+        game_bound["a"],
+        game_bound["b"],
+        game_zero["a"],
+        game_zero["b"],
+        game_moves["a"],
+        game_moves["b"],
+        a_completed_depth=round(sum(game_depths["a"]) / len(game_depths["a"]), 2) if game_depths["a"] else 0.0,
+        b_completed_depth=round(sum(game_depths["b"]) / len(game_depths["b"]), 2) if game_depths["b"] else 0.0,
+        a_wall_moves=game_bound["a"]["wall"],
+        b_wall_moves=game_bound["b"]["wall"],
+        a_blunders=game_blunders["a"],
+        b_blunders=game_blunders["b"],
+        a_blunder_hangs=game_hangs["a"],
+        b_blunder_hangs=game_hangs["b"],
+        a_blunders_max_consecutive=max_streak["a"],
+        b_blunders_max_consecutive=max_streak["b"],
+        a_zero_depth_flags=game_zero_flags["a"],
+        b_zero_depth_flags=game_zero_flags["b"],
+        a_zero_depth_max_consecutive=_max_true_run(game_zero_flags["a"]),
+        b_zero_depth_max_consecutive=_max_true_run(game_zero_flags["b"]),
+        a_gaps=game_gaps["a"],
+        b_gaps=game_gaps["b"],
+        a_raw_hangs=game_blunders["a"],
+        b_raw_hangs=game_blunders["b"],
+        a_avoidable_hangs=avoid_count["a"],
+        b_avoidable_hangs=avoid_count["b"],
+        a_avoidable_hang_max_consecutive=avoid_max["a"],
+        b_avoidable_hang_max_consecutive=avoid_max["b"],
+    )
+
+
+def _summarize_benchmark(
+    results: list[MatchResult],
+    *,
+    games: int,
+    total: int,
+    level_a: Difficulty,
+    level_b: Difficulty,
+    a_ceiling: float,
+    tally: dict[str, Any],
+    used_openings: list[Opening],
+    book: Sequence[Opening] | None,
 ) -> dict[str, Any]:
-    """跑一场**任意两档**之间的对局，返回机器可读的验收数据。
-
-    口径（与历史 `master vs hard` 完全一致，只是双方可换）：
-
-    - **颜色互换**：`game_index` 偶数 A 执红、奇数执黑（`start_game` 是绝对编号，
-      所以分块跑 `start_game=0,5,10,...` 与一次跑完逐局等价）；
-    - **静态裁决**：`max_plies` 内未分胜负 → 用评估函数按 ±100 判红/黑/和；
-    - **`acceptance`**：键与阈值沿用历史报告（`master*` = A 方）；
-    - **`book`**：开局集（`Opening` 或注入 `position_builder` 的等价列表），
-      不传则每局从初始局面开局；
-    - **`a_config` / `b_config`**：实例级配置注入（见 `ChessAI`），标定只改这两个，
-      不改全局 `CONFIGS`；
-    - **`on_game`**：每局结束回调（长对局可逐局落盘，崩溃不丢已完成局）。
-
-    `time_scale` 作用于**双方**，通过 `ChessAI(time_scale=...)` 注入实例，
-    **不再写 `os.environ`**（进程级环境变量会让同进程并行的两场对局互相串）。
-    传 `a_simulations` 时 A 方改走 MCTS 固定模拟次数。
-
-    `total_games`：分块跑（`start_game>0`）时传"整批总局数"，取样索引按整批算，
-    保证分块与一次跑完逐局一致；默认等于 `games`。
-    """
-    level_a, level_b = Difficulty(level_a), Difficulty(level_b)
-    if book is not None and position_builder is None:
-        # 显式失败，不要静默退化成"从初始局面开局"——否则整批标定用了错的起点。
-        raise ValueError("book 需要 position_builder（见 benchmark_match 文档）")
-    a_ceiling = _move_ceiling(level_a, a_config)
-    total = games if total_games is None else total_games
-    if total <= 0:
-        total = games
-
-    results: list[MatchResult] = []
-    a_move_times: list[float] = []
-    b_move_times: list[float] = []
-    a_clean_times: list[float] = []
-    b_clean_times: list[float] = []
-    # 诊断账本：
-    #   zeroDepth* = 一手都没搜完（强退化信号）；
-    #   bound*     = 任何一手被截断（判据用，不论 depth）；
-    #   totalMoves 用来算 nodesTrunc/totalMoves ≤2% 的比率。
-    zero_depth = {"a": 0, "b": 0}
-    zero_depth_reasons = {"a": {"wall": 0, "nodes": 0, "cancel": 0}, "b": {"wall": 0, "nodes": 0, "cancel": 0}}
-    bound_reasons = {"a": {"wall": 0, "nodes": 0, "cancel": 0}, "b": {"wall": 0, "nodes": 0, "cancel": 0}}
-    total_moves = {"a": 0, "b": 0}
-    used_openings: list[Opening] = []
-    for game_index in range(start_game, start_game + games):
-        game = _starting_game(game_index, total, profile, book, position_builder, initial_minutes)
-        if book is not None:
-            used_openings.append(book[book_index(game_index, total, len(book))])
-        a_color = Color.RED if game_index % 2 == 0 else Color.BLACK
-        totals = {"a": 0.0, "b": 0.0}
-        game_times: dict[str, list[float]] = {"a": [], "b": []}
-        game_clean: dict[str, list[float]] = {"a": [], "b": []}
-        game_bound = {"a": {"wall": 0, "nodes": 0, "cancel": 0}, "b": {"wall": 0, "nodes": 0, "cancel": 0}}
-        game_zero = {"a": {"wall": 0, "nodes": 0, "cancel": 0}, "b": {"wall": 0, "nodes": 0, "cancel": 0}}
-        game_moves = {"a": 0, "b": 0}
-        game_depths: dict[str, list[int]] = {"a": [], "b": []}
-        game_zero_flags: dict[str, list[bool]] = {"a": [], "b": []}
-        game_gaps: dict[str, list[float]] = {"a": [], "b": []}
-        game_blunders = {"a": 0, "b": 0}
-        game_hangs = {"a": 0, "b": 0}
-        streak = {"a": 0, "b": 0}
-        max_streak = {"a": 0, "b": 0}
-        seen_hung: dict[str, set[str]] = {"a": set(), "b": set()}
-        avoid_streak = {"a": 0, "b": 0}
-        avoid_max = {"a": 0, "b": 0}
-        avoid_count = {"a": 0, "b": 0}
-        for ply in range(max_plies):
-            if game.state.finished:
-                break
-            is_a = game.state.turn is a_color
-            side = "a" if is_a else "b"
-            started = time.perf_counter()
-            clean = True
-            engine: ChessAI | None = None
-            if is_a and a_simulations is not None:
-                # 固定模拟次数：A 方走 MCTS，评分器借 B 方实例的 SEE（与档位无关）。
-                scorer = ChessAI(level_b, config=b_config)._see_score
-                move = MCTS(
-                    simulations=a_simulations, seed=seed + game_index * max_plies + ply, root_score=scorer
-                ).choose_move(game)
-                game_zero_flags[side].append(False)
-            else:
-                level, config = (level_a, a_config) if is_a else (level_b, b_config)
-                engine = ChessAI(level, seed=seed + game_index * max_plies + ply, config=config, time_scale=time_scale)
-                move = engine.choose_move(game)
-                clean = engine.bound_reason is None
-                game_depths[side].append(engine.completed_depth)
-                total_moves[side] += 1
-                game_moves[side] += 1
-                game_zero_flags[side].append(engine.zero_depth_moves > 0)
-                if engine.zero_depth_moves:
-                    zero_depth[side] += engine.zero_depth_moves
-                    reason = engine.zero_depth_reason or "wall"
-                    zero_depth_reasons[side][reason] += 1
-                    game_zero[side][reason] += 1
-                if engine.bound_reason is not None:
-                    bound_reasons[side][engine.bound_reason] += 1
-                    game_bound[side][engine.bound_reason] += 1
-            if move is not None and engine is not None and engine.root_scores:
-                best_score = engine.root_scores[0][0]
-                chosen = next((score for score, item, _ in engine.root_scores if item.key() == move.key()), best_score)
-                game_gaps[side].append(max(0.0, float(best_score - chosen)))
-            elapsed = time.perf_counter() - started
-            bucket = a_move_times if is_a else b_move_times
-            bucket.append(elapsed)
-            game_times[side].append(elapsed)
-            if clean:
-                (a_clean_times if is_a else b_clean_times).append(elapsed)
-                game_clean[side].append(elapsed)
-            totals[side] += elapsed
-            if move is None:
-                break
-            mover_color = game.state.turn
-            eval_before = engine._evaluate(game, mover_color) if engine is not None else 0.0
-            # 一手棋的失误分类（漏杀用走子前局面枚举）与走子都在这里完成。
-            blunder, hung_ids = _classify_blunder(game, move)
-            hang = bool(hung_ids)
-            avoidable_here = False
-            if hang and abs(eval_before) <= 300:
-                new_ids = hung_ids - seen_hung[side]
-                if new_ids:
-                    avoidable_here = True
-            seen_hung[side].update(hung_ids)
-            if blunder is not None:
-                game_blunders[side] += 1
-                if blunder == "hang":
-                    game_hangs[side] += 1
-                streak[side] += 1
-                max_streak[side] = max(max_streak[side], streak[side])
-            else:
-                streak[side] = 0
-            if avoidable_here:
-                avoid_count[side] += 1
-                avoid_streak[side] += 1
-                avoid_max[side] = max(avoid_max[side], avoid_streak[side])
-            else:
-                avoid_streak[side] = 0
-        adjudicated = not game.state.finished
-        winner = game.state.winner
-        if adjudicated:
-            score = ChessAI(level_b)._evaluate(game, Color.RED)
-            winner = Color.RED if score > 100 else Color.BLACK if score < -100 else None
-        result = MatchResult(
-            game_index + 1,
-            a_color.value,
-            winner.value if winner else None,
-            adjudicated,
-            len(game.state.history),
-            totals["a"],
-            totals["b"],
-            game_times["a"],
-            game_times["b"],
-            game_clean["a"],
-            game_clean["b"],
-            game_bound["a"],
-            game_bound["b"],
-            game_zero["a"],
-            game_zero["b"],
-            game_moves["a"],
-            game_moves["b"],
-            a_completed_depth=round(sum(game_depths["a"]) / len(game_depths["a"]), 2) if game_depths["a"] else 0.0,
-            b_completed_depth=round(sum(game_depths["b"]) / len(game_depths["b"]), 2) if game_depths["b"] else 0.0,
-            a_wall_moves=game_bound["a"]["wall"],
-            b_wall_moves=game_bound["b"]["wall"],
-            a_blunders=game_blunders["a"],
-            b_blunders=game_blunders["b"],
-            a_blunder_hangs=game_hangs["a"],
-            b_blunder_hangs=game_hangs["b"],
-            a_blunders_max_consecutive=max_streak["a"],
-            b_blunders_max_consecutive=max_streak["b"],
-            a_zero_depth_flags=game_zero_flags["a"],
-            b_zero_depth_flags=game_zero_flags["b"],
-            a_zero_depth_max_consecutive=_max_true_run(game_zero_flags["a"]),
-            b_zero_depth_max_consecutive=_max_true_run(game_zero_flags["b"]),
-            a_gaps=game_gaps["a"],
-            b_gaps=game_gaps["b"],
-            a_raw_hangs=game_blunders["a"],
-            b_raw_hangs=game_blunders["b"],
-            a_avoidable_hangs=avoid_count["a"],
-            b_avoidable_hangs=avoid_count["b"],
-            a_avoidable_hang_max_consecutive=avoid_max["a"],
-            b_avoidable_hang_max_consecutive=avoid_max["b"],
-        )
-        results.append(result)
-        if on_game is not None:
-            on_game(result)
+    """把逐局结果汇成机器可读验收报告；键名/阈值沿用历史报告。"""
+    a_move_times = tally["a_move_times"]
+    b_move_times = tally["b_move_times"]
+    a_clean_times = tally["a_clean_times"]
+    b_clean_times = tally["b_clean_times"]
+    zero_depth = tally["zero_depth"]
+    zero_depth_reasons = tally["zero_depth_reasons"]
+    bound_reasons = tally["bound_reasons"]
+    total_moves = tally["total_moves"]
     a_wins = sum(item.winner == item.master_color for item in results)
     b_wins = sum(item.winner is not None and item.winner != item.master_color for item in results)
     draws = len(results) - a_wins - b_wins
@@ -595,6 +579,91 @@ def benchmark_match(
         "results": [asdict(item) for item in results],
     }
 
+
+def benchmark_match(
+    level_a: Difficulty | str = Difficulty.MASTER,
+    level_b: Difficulty | str = Difficulty.HARD,
+    games: int = 50,
+    profile: str = "traditional",
+    max_plies: int = 240,
+    seed: int = 0,
+    time_scale: float = 1.0,
+    a_simulations: int | None = None,
+    a_config: SearchConfig | None = None,
+    b_config: SearchConfig | None = None,
+    book: Sequence[Opening] | None = None,
+    position_builder: PositionBuilder | None = None,
+    initial_minutes: int = 10,
+    on_game: GameHook | None = None,
+    start_game: int = 0,
+    total_games: int | None = None,
+) -> dict[str, Any]:
+    """跑一场**任意两档**之间的对局，返回机器可读的验收数据。
+
+    口径（与历史 `master vs hard` 完全一致，只是双方可换）：
+
+    - **颜色互换**：`game_index` 偶数 A 执红、奇数执黑（`start_game` 是绝对编号，
+      所以分块跑 `start_game=0,5,10,...` 与一次跑完逐局等价）；
+    - **静态裁决**：`max_plies` 内未分胜负 → 用评估函数按 ±100 判红/黑/和；
+    - **`acceptance`**：键与阈值沿用历史报告（`master*` = A 方）；
+    - **`book`**：开局集（`Opening` 或注入 `position_builder` 的等价列表），
+      不传则每局从初始局面开局；
+    - **`a_config` / `b_config`**：实例级配置注入（见 `ChessAI`），标定只改这两个，
+      不改全局 `CONFIGS`；
+    - **`on_game`**：每局结束回调（长对局可逐局落盘，崩溃不丢已完成局）。
+
+    `time_scale` 作用于**双方**，通过 `ChessAI(time_scale=...)` 注入实例，
+    **不再写 `os.environ`**（进程级环境变量会让同进程并行的两场对局互相串）。
+    传 `a_simulations` 时 A 方改走 MCTS 固定模拟次数。
+
+    `total_games`：分块跑（`start_game>0`）时传"整批总局数"，取样索引按整批算，
+    保证分块与一次跑完逐局一致；默认等于 `games`。
+    """
+    level_a, level_b = Difficulty(level_a), Difficulty(level_b)
+    if book is not None and position_builder is None:
+        # 显式失败，不要静默退化成"从初始局面开局"——否则整批标定用了错的起点。
+        raise ValueError("book 需要 position_builder（见 benchmark_match 文档）")
+    a_ceiling = _move_ceiling(level_a, a_config)
+    total = games if total_games is None else total_games
+    if total <= 0:
+        total = games
+
+    tally = _empty_tally()
+    results: list[MatchResult] = []
+    used_openings: list[Opening] = []
+    for game_index in range(start_game, start_game + games):
+        game = _starting_game(game_index, total, profile, book, position_builder, initial_minutes)
+        if book is not None:
+            used_openings.append(book[book_index(game_index, total, len(book))])
+        a_color = Color.RED if game_index % 2 == 0 else Color.BLACK
+        result = _play_benchmark_game(
+            game_index,
+            game,
+            a_color,
+            level_a=level_a,
+            level_b=level_b,
+            max_plies=max_plies,
+            seed=seed,
+            time_scale=time_scale,
+            a_simulations=a_simulations,
+            a_config=a_config,
+            b_config=b_config,
+            tally=tally,
+        )
+        results.append(result)
+        if on_game is not None:
+            on_game(result)
+    return _summarize_benchmark(
+        results,
+        games=games,
+        total=total,
+        level_a=level_a,
+        level_b=level_b,
+        a_ceiling=a_ceiling,
+        tally=tally,
+        used_openings=used_openings,
+        book=book,
+    )
 
 def benchmark_master_vs_hard(
     games: int = 50,

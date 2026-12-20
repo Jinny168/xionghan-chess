@@ -127,14 +127,18 @@
       "unit": "ratio",
       "compare": true,
       "verdict": "aligned",
-      "note": "桌面与 webapp 投影纵向偏移统一 0.10 r；web 旧树写死 2px（见 VA-06），不可比、单列形态项。",
+      "note": "三端投影纵向偏移统一 0.10 r；web 旧树本轮由写死 2px 改为按 r 派生，投影实现形态差见 VA-06。",
       "ends": {
         "desktop": {
           "lit": "PIECE_SHADOW_OFFSET = {}",
           "raw": 0.10,
           "value": 0.10
         },
-        "web": null,
+        "web": {
+          "lit": "ctx.shadowOffsetY=r*{}",
+          "raw": 0.10,
+          "value": 0.10
+        },
         "webapp": {
           "lit": "ctx.shadowOffsetY = r * {}",
           "raw": 0.10,
@@ -148,7 +152,7 @@
       "unit": "mix",
       "compare": false,
       "verdict": "form",
-      "note": "桌面：ObjectBounding 径向渐变（外径 1.30r、无硬边）；web 旧树：canvas 固定 blur 5px + offsetY 2px（**不随格子缩放**，小盘或高 DPI 下投影比例失控）；webapp：blur 0.42r、offsetY 0.10r（随尺寸缩放）。",
+      "note": "桌面：ObjectBounding 径向渐变（外径 1.30r、无硬边）；web 旧树与 webapp：canvas 阴影 blur 0.42r + offsetY 0.10r，随棋子半径缩放。web 旧树本轮由固定 5px/2px 收敛为 r 派生（缺陷已销账）；桌面渐变与两棵 canvas 阴影的形态差保留（同 VA-11 先例），不收敛形态。",
       "ends": {
         "desktop": {
           "lit": "PIECE_SHADOW_RATIO = {}",
@@ -156,8 +160,9 @@
           "value": 1.3
         },
         "web": {
-          "lit": "ctx.shadowBlur=5",
-          "value": null
+          "lit": "ctx.shadowBlur=r*{}",
+          "raw": 0.42,
+          "value": 0.42
         },
         "webapp": {
           "lit": "ctx.shadowBlur = r * {}",
@@ -448,6 +453,31 @@
           "lit": "CONTRAST_GRAPHIC_TARGET = {}",
           "raw": 3.0,
           "value": 3.0
+        }
+      }
+    },
+    {
+      "id": "VA-18",
+      "name": "将军态王格外环（× r）",
+      "unit": "ratio",
+      "compare": false,
+      "verdict": "form",
+      "note": "将军态三端线索数一致、层级仍是「上一步 < 可吃 < 选择 < 将军」。桌面三重线索不变（外框脉冲 + 王格环 0.42 格 + 「将军」描边字）；web 旧树与 webapp 被将方王格外加静态双线环：外环 1.1 r、内细环 1.22 r，间隙留白，沿用各自既有红令牌、零新增色值。单环脉冲收编为双环同步脉动（次要动效）；系统减少动态下脉冲消失、静态双环仍在，不与双线环并列成两套。本行钉外环参数与桌面王格环，内细环 1.22 r、层级顺序与 reducedMotion 静态环由 tests/test_check_ring_contract.py 自动核对；玩家是否更快发现被将属人工判断，本轮不做。",
+      "ends": {
+        "desktop": {
+          "lit": "painter.drawEllipse(center, cw * {}, ch * 0.42)",
+          "raw": 0.42,
+          "value": 0.42
+        },
+        "web": {
+          "lit": "const CHECK_RING_OUTER={}",
+          "raw": 1.1,
+          "value": 1.1
+        },
+        "webapp": {
+          "lit": "const CHECK_RING_OUTER = {};",
+          "raw": 1.1,
+          "value": 1.1
         }
       }
     }

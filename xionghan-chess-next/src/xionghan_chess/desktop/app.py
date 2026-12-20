@@ -52,6 +52,7 @@ CHAT_HISTORY_LIMIT = 200
 SPECTATE_SPEED_MS = (1200, 600, 250)
 from xionghan_chess.core.game import Game, GameError
 from xionghan_chess.core.model import Color, GameState, Move, PieceType, Position, is_big_capture
+from xionghan_chess.core.preferences import sanitize_preferences
 from xionghan_chess.core.profiles import RULE_VERSION, action_visible
 from xionghan_chess.core.storage import game_document, game_from_document
 from xionghan_chess.core.taunts import select_taunt, swing_scene, taunt_allowed, taunts
@@ -207,12 +208,11 @@ class MainWindow(QMainWindow):
         # P0-2 常规对局提示：请求号（丢弃过期结果）+ 发请求时的棋谱长度（判局面是否变了）
         self._hint_request_id = 0
         self._hint_plies: int | None = None
-        # 在飞的 HintWorker 强引用（见 `show_move_hint`：不保住它，回调会静默丢失）
-        # TODO(G2c 未决)：这是**单槽**，连发两次提示时旧引用被顶掉（旧 worker 的回调
-        # 靠 request_id 守卫兜住不画错局面，但保活本身会丢）。为何能丢见
-        # `_discard_http_worker` 的说明 —— HttpWorker 纯 functor 单连接必失效，
-        # HintWorker 同型却在真事件循环里能到达，机制未收敛。本轮不动。
-        self._hint_worker: HintWorker | None = None
+        # 在飞的 HintWorker 强引用集合（见 `show_move_hint`：不保住它，回调会静默丢失）。
+        # 原为单槽 `_hint_worker`，连发两次提示时旧 worker 被顶掉 —— 回调是否到达全看 Qt
+        # 心情（`_discard_http_worker` 有实测说明）。现与 `_pending_http` 同构：集合保活，
+        # 落地后由 `_discard_hint_worker` 摘除（清理槽必须连在用户回调之后）。
+        self._hint_workers: set[HintWorker] = set()
         # G2c：在飞的 HTTP worker。**保活到回调落地**，落地即摘除（set 用 `discard`，
         # 幂等且不抛 ValueError）。见 `_request_json_async` / `_discard_http_worker`。
         self._pending_http: set[HttpWorker] = set()
@@ -252,6 +252,30 @@ class MainWindow(QMainWindow):
         self.timer.start(250)
 
     def _build(self) -> None:
+        lang = self.config.get("language", "zh-CN")
+        self._build_file_and_game_menus(lang)
+        self._build_replay_help_menus(lang)
+        root = QWidget()
+        root.setObjectName("root")
+        self.setCentralWidget(root)
+        layout = QVBoxLayout(root)
+        self.banner = QLabel()
+        self.banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.banner.setObjectName("banner")
+        layout.addWidget(self.banner)
+        # P1-10：反馈条插在横幅与棋盘之间 —— 横幅说"现在轮到谁"（常驻状态），
+        # 反馈条说"刚才发生了一件事"（一次性）。两者上下相邻但语义不同，
+        # 玩家一眼就能分清哪个会自己消失。无消息时整体隐藏，不占高度。
+        self.feedback = FeedbackBar(str(self.config.get("theme", "classic")))
+        layout.addWidget(self.feedback)
+        split = QSplitter()
+        layout.addWidget(split, 1)
+        self._build_board_area(split)
+        self._build_side_panel(split, lang)
+        split.setSizes([850, 300])
+        self.apply_appearance()
+
+    def _build_file_and_game_menus(self, lang: str) -> None:
         lang = self.config.get("language", "zh-CN")
         file_menu = self.menuBar().addMenu(t("menu.file", lang))
         for title, callback, shortcut in (
@@ -322,6 +346,8 @@ class MainWindow(QMainWindow):
             action = QAction(title, self)
             action.triggered.connect(callback)
             game_menu.addAction(action)
+
+    def _build_replay_help_menus(self, lang: str) -> None:
         replay_menu = self.menuBar().addMenu(t("menu.replay", lang))
         replay = QAction(t("menu.enter_replay", lang), self)
         replay.setShortcut(QKeySequence("Ctrl+R"))
@@ -385,21 +411,8 @@ class MainWindow(QMainWindow):
         about = QAction(t("menu.about", lang), self)
         about.triggered.connect(self.show_about)
         help_menu.addAction(about)
-        root = QWidget()
-        root.setObjectName("root")
-        self.setCentralWidget(root)
-        layout = QVBoxLayout(root)
-        self.banner = QLabel()
-        self.banner.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.banner.setObjectName("banner")
-        layout.addWidget(self.banner)
-        # P1-10：反馈条插在横幅与棋盘之间 —— 横幅说"现在轮到谁"（常驻状态），
-        # 反馈条说"刚才发生了一件事"（一次性）。两者上下相邻但语义不同，
-        # 玩家一眼就能分清哪个会自己消失。无消息时整体隐藏，不占高度。
-        self.feedback = FeedbackBar(str(self.config.get("theme", "classic")))
-        layout.addWidget(self.feedback)
-        split = QSplitter()
-        layout.addWidget(split, 1)
+
+    def _build_board_area(self, split: QSplitter) -> None:
         self.board = BoardWidget()
         self.board.move_requested.connect(self.human_move)
         self.board.piece_selected.connect(lambda: self.audio.play("select"))
@@ -407,6 +420,8 @@ class MainWindow(QMainWindow):
         self.board.piece_selected.connect(self._maybe_star_intro)
         self._board_host = _SquareHost(self.board)
         split.addWidget(self._board_host)
+
+    def _build_side_panel(self, split: QSplitter, lang: str) -> None:
         side_inner = QWidget()
         right = QVBoxLayout(side_inner)
         self.side = QScrollArea()
@@ -415,6 +430,13 @@ class MainWindow(QMainWindow):
         self.side.setMaximumWidth(330)
         self.side.setMinimumWidth(330)
         self.side.setWidget(side_inner)
+        self._build_side_info(right)
+        self._build_side_tabs(right, lang)
+        self._build_captured_and_spectate(right)
+        self._build_side_actions(right, lang)
+        split.addWidget(self.side)
+
+    def _build_side_info(self, right: QVBoxLayout) -> None:
         self.black = QLabel()
         self.red = QLabel()
         self.history = QListWidget()
@@ -423,6 +445,8 @@ class MainWindow(QMainWindow):
         self.captured.setWordWrap(True)
         right.addWidget(self.black)
         right.addWidget(self.red)
+
+    def _build_side_tabs(self, right: QVBoxLayout, lang: str) -> None:
         side_tabs = QTabWidget()
         record_page = QWidget()
         record_layout = QVBoxLayout(record_page)
@@ -450,6 +474,8 @@ class MainWindow(QMainWindow):
         side_tabs.addTab(record_page, t("panel.moves", lang))
         side_tabs.addTab(chat_page, t("panel.chat", lang))
         right.addWidget(side_tabs, 1)
+
+    def _build_captured_and_spectate(self, right: QVBoxLayout) -> None:
         # P1-11：低频信息（阵亡子力）收进折叠框、默认收起 —— 首屏把垂直空间让给棋谱。
         # 标题就地复用原来那行小标题（不重复出现两次），文案走 i18n。
         # ⚠️ 折叠**不改任何尺寸**：侧栏仍是 330（见 `self.side` 的 min/max），
@@ -473,6 +499,8 @@ class MainWindow(QMainWindow):
             spectate_row.addWidget(button)
         self.spectate_bar.hide()
         right.addWidget(self.spectate_bar)
+
+    def _build_side_actions(self, right: QVBoxLayout, lang: str) -> None:
         # 七个操作改成**纯图标 + 悬浮提示**：原来单列文字按钮每行 182×40，
         # 七行就顶到侧栏底部、非滚动不可。图标 32px 一行放四个，两行结束，
         # 说明文字退到 tooltip / accessibleName（读屏与自检都还能拿到）。
@@ -502,9 +530,6 @@ class MainWindow(QMainWindow):
             actions.setColumnStretch(column, 1)
         self._refresh_action_icons()
         right.addLayout(actions)
-        split.addWidget(self.side)
-        split.setSizes([850, 300])
-        self.apply_appearance()
 
     def new_game(self) -> None:
         self.puzzle_session = None
@@ -608,7 +633,7 @@ class MainWindow(QMainWindow):
         text = "  ·  ".join(
             [
                 dl("① 选对手：右侧面板有人机 / 双人 / 联机"),
-                dl("② 走一步：点自己的棋子，再点落点"),
+                dl("② 走一步：点自己的棋子，再点落点") + "　" + dl("徽记示例：射 ✦○（四角星+细环）"),
                 dl("③ 卡住了：训练里有每日一题，做题时状态栏有提示"),
             ]
         )
@@ -710,14 +735,13 @@ class MainWindow(QMainWindow):
         worker.signals.failed.connect(
             lambda detail: self.notify(dlf("提示算不出来：{detail}", detail=detail), "error", 6000)
         )
-        # 留一个强引用（**防御性**，不是已证实的故障修复）：PySide6 里 functor 连接
-        # （lambda / 闭包 / 普通函数）的投递路径在 sender 的 Python 包装被释放后可能**静默失效**
-        # —— 不报错、不回调。实测矩阵：保 worker 或保 `signals` → 回调到达；只保 callable 或
-        # 只保 SignalInstance → 不到达；换成 QObject 的 bound method 接收者则不受影响。
-        # 本处真事件循环下不保也能到达（见 docs 注释与 G2b 报告），但代价为零，显式保命。
-        # `_request_json_async` 的同型风险（回调全是闭包/lambda）已由那边的 `_pending_http`
-        # 保活解决 —— 闭包连接在 worker 的 Python 包装释放后会失效，所以必须有人持有 worker。
-        self._hint_worker = worker
+        # 留一个强引用：PySide6 里 functor 连接（lambda / 闭包 / 普通函数）的投递路径
+        # 在 sender 的 Python 包装被释放后可能**静默失效** —— 不报错、不回调。
+        # 与 `_pending_http` 同构：先登记再启动，集合保活到回调落地；清理槽**最后连**
+        # （它一跑就释放最后一个强引用，排在它后面的用户回调会掉，见 `_discard_http_worker`）。
+        self._hint_workers.add(worker)
+        worker.signals.finished.connect(self._discard_hint_worker)
+        worker.signals.failed.connect(self._discard_hint_worker)
         self.pool.start(worker)
 
     def _apply_move_hint(self, request_id: int, plies: int, move: Move | None) -> None:
@@ -730,8 +754,6 @@ class MainWindow(QMainWindow):
         """
         if request_id != self._hint_request_id:
             return
-        # 结果已落地：放开 worker 的强引用（下一条请求会重新持有）。
-        self._hint_worker = None
         if not self.game or self.game.state.finished or len(self.game.state.history) != plies:
             return
         if move is None:
@@ -750,6 +772,23 @@ class MainWindow(QMainWindow):
         self._hint_plies = plies
         self.board.update()
         self.notify(dlf("提示：{move}", move=text), "info", 6000)
+
+    def _discard_hint_worker(self, *_payload: object) -> None:
+        """提示 worker 落地后从保活集合摘除（与 `_discard_http_worker` 同款约束）。
+
+        必须是 bound method（连接挂在窗口这个 receiver 上）；自己绝不抛异常；
+        **必须连在用户回调之后** —— 摘除即释放最后一个强引用，排在后面的槽会掉。
+        `finished` 的载荷是 `Move | None`，`failed` 的载荷是错误文本，这里都用不上，
+        只靠 `self.sender()` 认领。
+        """
+        try:
+            sender = self.sender()
+            for worker in self._hint_workers:
+                if worker.signals is sender:
+                    self._hint_workers.discard(worker)
+                    return
+        except Exception:  # noqa: BLE001 —— 清理不许影响调用方
+            pass
 
     def _maybe_star_intro(self) -> None:
         """P0-4：首次选中「射」时，**只对这一次选中**打开星轨提示并解释一句。
@@ -914,84 +953,92 @@ class MainWindow(QMainWindow):
     def _judge_puzzle(self, move: Move) -> bool:
         """判定训练题的一手棋。返回 False 表示答错且已回退（调用方不要再刷新）。
 
-        判定本身在 `desktop/training.py`（纯逻辑、有单测）；这里只负责三件界面的事：
-        答错时把棋退回去、按尝试次数给更强的提示、过关时收尾。
+        判定本身在 `desktop/training.py`（纯逻辑、有单测）；这里只负责分发到
+        答错回退、过关收尾与对手应着三个界面处理。
         """
         session = self.puzzle_session
         if session is None:
             return True
-        lang = self.config.get("language", "zh-CN")
-        english = lang == "en"
+        english = self.config.get("language", "zh-CN") == "en"
         verdict = session.submit(move)
         if verdict == puzzle_judge.VERDICT_WRONG:
-            # `Game.move` 在落子前压栈，所以 undo(1) 正好回到题面；多步题也只退一手，
-            # 已解出的前几手保留。
-            undone = True
-            try:
-                self.game.undo(1)
-            except GameError as exc:
-                # 退不回去时**不能**再弹「棋已退回」—— 提示会与盘面事实相反。
-                undone = False
-                self.notify(dlf("这一手没能退回：{detail}", detail=str(exc)), "warn", 8000)
-            self.board.set_game(self.game, self.game.state.turn, True)
-            self.board.locked = False
-            # 连对挑战：一错即止，不弹"再想想"，直接结束本轮。
-            if self.streak_session is not None:
-                self.streak_session.on_wrong()
-                self._end_streak(puzzle_judge.STREAK_END_WRONG)
-                return False
-            hint = session.next_hint()
-            self._maybe_soft_hint(session)
-            detail = ((dl("提示：") + hint) if hint else "") if not english else (("Hint: " + hint) if hint else "")
-            if undone:
-                lead = "这不是正解，棋已退回。\n" if not english else "That is not the solution; the move was taken back.\n"
-            else:
-                lead = (
-                    "这不是正解，但这一手没能退回，请手动悔棋。\n"
-                    if not english
-                    else "That is not the solution, and the move could not be taken back — please undo manually.\n"
-                )
-            QMessageBox.information(self, "再想想" if not english else "Not quite", lead + detail)
-            self.refresh()
-            return False
+            return self._reject_puzzle_move(session, english)
         if verdict == puzzle_judge.VERDICT_SOLVED:
-            # 连对挑战：答对+1，不留弹窗，直接进下一题（不记星、不看提示）。
-            if self.streak_session is not None:
-                self._advance_streak()
-                return True
-            title = session.puzzle.title
-            stars = session.stars
-            rating = "★" * stars + "☆" * (3 - stars)
-            if self.puzzle_is_daily:
-                self._record_daily_solve(session.puzzle)
-            else:
-                # 章节闯关（非每日、非连对）：记历史最高星 + 重算解锁。自由练习（drill）
-                # 不计星也不进解锁——这里只处理有 chapter 的真题。
-                if session.puzzle.chapter:
-                    training_store.record_stars(self.config, session.puzzle.id, stars)
-                    training_store.refresh_unlocks(self.config, load_puzzles())
-                    save_config(self.config)
-            self.puzzle_session = None
-            self.puzzle_is_daily = False
-            self.puzzle_scored = False
-            self.hint_button.hide()
-            QMessageBox.information(
-                self,
-                "过关" if not english else "Solved",
-                (
-                    f"正解！《{title}》已解出。\n\n{rating}  "
-                    f"（错 {session.attempts} 次 · 用提示 {session._hints_shown} 次）"
-                    if not english
-                    else f"Correct — “{title}” solved.\n\n{rating}  "
-                    f"({session.attempts} misses · {session._hints_shown} hints)"
-                ),
+            return self._finish_puzzle(session, english)
+        return self._play_puzzle_reply(session, english)
+
+    def _reject_puzzle_move(self, session: puzzle_judge.PuzzleSession, english: bool) -> bool:
+        # `Game.move` 在落子前压栈，所以 undo(1) 正好回到题面；多步题也只退一手，
+        # 已解出的前几手保留。
+        undone = True
+        try:
+            self.game.undo(1)
+        except GameError as exc:
+            # 退不回去时**不能**再弹「棋已退回」—— 提示会与盘面事实相反。
+            undone = False
+            self.notify(dlf("这一手没能退回：{detail}", detail=str(exc)), "warn", 8000)
+        self.board.set_game(self.game, self.game.state.turn, True)
+        self.board.locked = False
+        # 连对挑战：一错即止，不弹"再想想"，直接结束本轮。
+        if self.streak_session is not None:
+            self.streak_session.on_wrong()
+            self._end_streak(puzzle_judge.STREAK_END_WRONG)
+            return False
+        hint = session.next_hint()
+        self._maybe_soft_hint(session)
+        detail = ((dl("提示：") + hint) if hint else "") if not english else (("Hint: " + hint) if hint else "")
+        if undone:
+            lead = "这不是正解，棋已退回。\n" if not english else "That is not the solution; the move was taken back.\n"
+        else:
+            lead = (
+                "这不是正解，但这一手没能退回，请手动悔棋。\n"
+                if not english
+                else "That is not the solution, and the move could not be taken back — please undo manually.\n"
             )
-            self.notify(
-                "训练完成，可继续自由对弈" if not english else "Training complete; free play resumed",
-                "success",
-                8000,
-            )
+        QMessageBox.information(self, "再想想" if not english else "Not quite", lead + detail)
+        self.refresh()
+        return False
+
+    def _finish_puzzle(self, session: puzzle_judge.PuzzleSession, english: bool) -> bool:
+        # 连对挑战：答对+1，不留弹窗，直接进下一题（不记星、不看提示）。
+        if self.streak_session is not None:
+            self._advance_streak()
             return True
+        title = session.puzzle.title
+        stars = session.stars
+        rating = "★" * stars + "☆" * (3 - stars)
+        if self.puzzle_is_daily:
+            self._record_daily_solve(session.puzzle)
+        else:
+            # 章节闯关（非每日、非连对）：记历史最高星 + 重算解锁。自由练习（drill）
+            # 不计星也不进解锁——这里只处理有 chapter 的真题。
+            if session.puzzle.chapter:
+                training_store.record_stars(self.config, session.puzzle.id, stars)
+                training_store.refresh_unlocks(self.config, load_puzzles())
+                save_config(self.config)
+        self.puzzle_session = None
+        self.puzzle_is_daily = False
+        self.puzzle_scored = False
+        self.hint_button.hide()
+        QMessageBox.information(
+            self,
+            "过关" if not english else "Solved",
+            (
+                f"正解！《{title}》已解出。\n\n{rating}  "
+                f"（错 {session.attempts} 次 · 用提示 {session._hints_shown} 次）"
+                if not english
+                else f"Correct — “{title}” solved.\n\n{rating}  "
+                f"({session.attempts} misses · {session._hints_shown} hints)"
+            ),
+        )
+        self.notify(
+            "训练完成，可继续自由对弈" if not english else "Training complete; free play resumed",
+            "success",
+            8000,
+        )
+        return True
+
+    def _play_puzzle_reply(self, session: puzzle_judge.PuzzleSession, english: bool) -> bool:
         # 交替序列：玩家走对之后，对手的被迫应着由程序**自动落**（不判分、不提示）。
         # 多步题的强度来自"对手最优抵抗"，所以 `solution` 是交替的：偶数下标归玩家，
         # 奇数下标归对手。少了这一步，多步题会在第二步就把对手的应着当成玩家的答案。
@@ -1828,7 +1875,13 @@ class MainWindow(QMainWindow):
     def show_about(self) -> None:
         lang = self.config.get("language", "zh-CN")
         if lang == "en":
-            DocumentDialog(t("dialog.about_title", lang), t("docs.about", lang), self).exec()
+            # 版本号走 `{version}` 占位由运行时注入，与中文路径读 ABOUT.md 后替换 `{{VERSION}}` 对齐；
+            # 写死在语言包里曾让英文「关于」在 2.2.2 上仍显示 Version 1.7.0（见 AUDIT_2.2.2_2026-12-20 A-01）。
+            DocumentDialog(
+                t("dialog.about_title", lang),
+                t("docs.about", lang, version=__version__),
+                self,
+            ).exec()
             return
         DocumentDialog(
             t("dialog.about_title", lang),
@@ -1903,155 +1956,176 @@ class MainWindow(QMainWindow):
         token = self.config.get("account_token", "")
         try:
             if not token:
-                mode, ok = QInputDialog.getItem(self, dl("账号"), dl("选择操作"), [dl("登录"), dl("注册")], 0, False)
-                if not ok:
-                    return
-                username, ok = QInputDialog.getText(self, dl("账号"), dl("用户名"))
-                if not ok:
-                    return
-                password, ok = QInputDialog.getText(self, dl("账号"), dl("密码"), QLineEdit.EchoMode.Password)
-                if not ok:
-                    return
-                display = username
-                if mode == dl("注册"):
-                    display, _ = QInputDialog.getText(
-                        self, dl("账号"), dl("显示名称"), QLineEdit.EchoMode.Normal, username
-                    )
-                data = self.request_json(
-                    base + ("/api/auth/register" if mode == dl("注册") else "/api/auth/login"),
-                    {"username": username, "password": password, "displayName": display},
-                    "POST",
-                )
-                cloud_to_desktop = {
-                    "boardTheme": "theme",
-                    "pageBackground": "background",
-                    "pieceStyle": "piece_style",
-                    "font": "font",
-                    "language": "language",
-                    "flipped": "flipped",
-                    "musicStyle": "music_style",
-                    "volume": "sound_volume",
-                    "animation": "animations",
-                    "selection": "selection_highlight",
-                    "legalTargets": "legal_targets",
-                    "captureHints": "capture_hints",
-                    "autosave": "autosave",
-                    "initialMinutes": "initial_minutes",
-                    "countdownSeconds": "countdown_seconds",
-                }
-                self.config["account_token"] = data["token"]
-                self.config["account_display_name"] = data["account"]["displayName"]
-                self.config["account_avatar_url"] = data["account"].get("avatarUrl", "")
-                for cloud_key, value in data.get("preferences", {}).items():
-                    local_key = cloud_to_desktop.get(cloud_key, cloud_key)
-                    if local_key in self.config:
-                        self.config[local_key] = value
-                save_config(self.config)
-                QMessageBox.information(self, dl("账号"), dlf("已登录：{name}", name=data["account"]["displayName"]))
-                return
-            action, ok = QInputDialog.getItem(
-                self,
-                dl("云同步"),
-                dl("选择操作"),
-                [dl("修改资料与头像"), dl("上传当前棋局"), dl("同步外观偏好"), dl("查看云端棋谱"), dl("退出登录")],
-                0,
-                False,
-            )
-            if not ok:
-                return
-            if action == dl("退出登录"):
-                self.request_json(base + "/api/auth/logout", {}, "POST", token)
-                self.config["account_token"] = ""
-                save_config(self.config)
-                return
-            if action == dl("修改资料与头像"):
-                current = self.request_json(base + "/api/me", None, "GET", token)["account"]
-                display, ok = QInputDialog.getText(
-                    self, dl("账号资料"), dl("显示名称"), QLineEdit.EchoMode.Normal, current["displayName"]
-                )
-                if not ok or not display.strip():
-                    return
-                choices = [
-                    dl("默认头像"),
-                    *[dlf("内置头像 {index}", index=index + 1) for index in range(len(BUILTIN_AVATARS))],
-                    dl("外部 URL"),
-                ]
-                choice, ok = QInputDialog.getItem(self, dl("账号头像"), dl("选择头像"), choices, 0, False)
-                if not ok:
-                    return
-                if choice == dl("外部 URL"):
-                    avatar, _ = QInputDialog.getText(
-                        self,
-                        dl("账号头像"),
-                        dl("头像 URL"),
-                        QLineEdit.EchoMode.Normal,
-                        current.get("avatarUrl", "") if current.get("avatarUrl", "").startswith("http") else "",
-                    )
-                elif choice == dl("默认头像"):
-                    avatar = ""
-                else:
-                    avatar = f"builtin:{BUILTIN_AVATARS[choices.index(choice) - 1]}"
-                updated = self.request_json(
-                    base + "/api/me/profile",
-                    {"displayName": display.strip(), "avatarUrl": avatar.strip()},
-                    "PUT",
-                    token,
-                )["account"]
-                self.config["account_display_name"] = updated["displayName"]
-                self.config["account_avatar_url"] = updated.get("avatarUrl", "")
-                save_config(self.config)
-                self.refresh()
-                return
-            if action == dl("上传当前棋局"):
-                if not self.game:
-                    return
-                self.request_json(
-                    base + "/api/me/games",
-                    {
-                        "document": game_document(self.game),
-                        "title": dlf(
-                            "{profile} · {plies} 手",
-                            profile=self.game.profile.title,
-                            plies=len(self.game.state.history),
-                        ),
-                    },
-                    "POST",
-                    token,
-                )
-                QMessageBox.information(self, dl("云同步"), dl("当前棋局已上传"))
-            elif action == dl("同步外观偏好"):
-                mapping = {
-                    "boardTheme": "theme",
-                    "pageBackground": "background",
-                    "pieceStyle": "piece_style",
-                    "font": "font",
-                    "language": "language",
-                    "flipped": "flipped",
-                    "musicStyle": "music_style",
-                    "volume": "sound_volume",
-                    "animation": "animations",
-                    "selection": "selection_highlight",
-                    "legalTargets": "legal_targets",
-                    "captureHints": "capture_hints",
-                    "autosave": "autosave",
-                    "initialMinutes": "initial_minutes",
-                    "countdownSeconds": "countdown_seconds",
-                }
-                preferences = {cloud: self.config.get(local) for cloud, local in mapping.items()}
-                self.request_json(base + "/api/me/preferences", {"preferences": preferences}, "PUT", token)
-                QMessageBox.information(self, dl("云同步"), dl("偏好设置已同步"))
+                self._account_login(base)
             else:
-                games = self.request_json(base + "/api/me/games", None, "GET", token)
-                DocumentDialog(
-                    dl("云端棋谱"),
-                    "\n".join(
-                        f"{item['title']} · {dl('已收藏') if item['favorite'] else dl('未收藏')}" for item in games
-                    )
-                    or dl("暂无云端棋谱"),
-                    self,
-                ).exec()
+                self._account_action(base, token)
         except Exception as exc:
             QMessageBox.warning(self, dl("云同步失败"), str(exc))
+
+    def _account_login(self, base: str) -> None:
+        mode, ok = QInputDialog.getItem(self, dl("账号"), dl("选择操作"), [dl("登录"), dl("注册")], 0, False)
+        if not ok:
+            return
+        username, ok = QInputDialog.getText(self, dl("账号"), dl("用户名"))
+        if not ok:
+            return
+        password, ok = QInputDialog.getText(self, dl("账号"), dl("密码"), QLineEdit.EchoMode.Password)
+        if not ok:
+            return
+        display = username
+        if mode == dl("注册"):
+            display, _ = QInputDialog.getText(
+                self, dl("账号"), dl("显示名称"), QLineEdit.EchoMode.Normal, username
+            )
+        data = self.request_json(
+            base + ("/api/auth/register" if mode == dl("注册") else "/api/auth/login"),
+            {"username": username, "password": password, "displayName": display},
+            "POST",
+        )
+        cloud_to_desktop = {
+            "boardTheme": "theme",
+            "pageBackground": "background",
+            "pieceStyle": "piece_style",
+            "font": "font",
+            "language": "language",
+            "flipped": "flipped",
+            "musicStyle": "music_style",
+            "volume": "sound_volume",
+            "animation": "animations",
+            "selection": "selection_highlight",
+            "legalTargets": "legal_targets",
+            "captureHints": "capture_hints",
+            "autosave": "autosave",
+            "initialMinutes": "initial_minutes",
+            "countdownSeconds": "countdown_seconds",
+        }
+        self.config["account_token"] = data["token"]
+        self.config["account_display_name"] = data["account"]["displayName"]
+        self.config["account_avatar_url"] = data["account"].get("avatarUrl", "")
+        # 审计 Q-07：云端偏好只按白名单+类型校验后的映射写入，绝不把
+        # 未映射键（尤其 `rule_options`）原样并进本地配置。
+        for cloud_key, value in sanitize_preferences(data.get("preferences", {}), strict=False).items():
+            local_key = cloud_to_desktop.get(cloud_key)
+            if local_key in self.config:
+                self.config[local_key] = value
+        save_config(self.config)
+        QMessageBox.information(self, dl("账号"), dlf("已登录：{name}", name=data["account"]["displayName"]))
+        return
+
+    def _account_action(self, base: str, token: str) -> None:
+        action, ok = QInputDialog.getItem(
+            self,
+            dl("云同步"),
+            dl("选择操作"),
+            [dl("修改资料与头像"), dl("上传当前棋局"), dl("同步外观偏好"), dl("查看云端棋谱"), dl("退出登录")],
+            0,
+            False,
+        )
+        if not ok:
+            return
+        if action == dl("退出登录"):
+            self.request_json(base + "/api/auth/logout", {}, "POST", token)
+            self.config["account_token"] = ""
+            save_config(self.config)
+            return
+        if action == dl("修改资料与头像"):
+            self._edit_account_profile(base, token)
+        elif action == dl("上传当前棋局"):
+            self._upload_current_game(base, token)
+        elif action == dl("同步外观偏好"):
+            self._sync_appearance_preferences(base, token)
+        else:
+            self._show_cloud_games(base, token)
+
+    def _edit_account_profile(self, base: str, token: str) -> None:
+        current = self.request_json(base + "/api/me", None, "GET", token)["account"]
+        display, ok = QInputDialog.getText(
+            self, dl("账号资料"), dl("显示名称"), QLineEdit.EchoMode.Normal, current["displayName"]
+        )
+        if not ok or not display.strip():
+            return
+        choices = [
+            dl("默认头像"),
+            *[dlf("内置头像 {index}", index=index + 1) for index in range(len(BUILTIN_AVATARS))],
+            dl("外部 URL"),
+        ]
+        choice, ok = QInputDialog.getItem(self, dl("账号头像"), dl("选择头像"), choices, 0, False)
+        if not ok:
+            return
+        if choice == dl("外部 URL"):
+            avatar, _ = QInputDialog.getText(
+                self,
+                dl("账号头像"),
+                dl("头像 URL"),
+                QLineEdit.EchoMode.Normal,
+                current.get("avatarUrl", "") if current.get("avatarUrl", "").startswith("http") else "",
+            )
+        elif choice == dl("默认头像"):
+            avatar = ""
+        else:
+            avatar = f"builtin:{BUILTIN_AVATARS[choices.index(choice) - 1]}"
+        updated = self.request_json(
+            base + "/api/me/profile",
+            {"displayName": display.strip(), "avatarUrl": avatar.strip()},
+            "PUT",
+            token,
+        )["account"]
+        self.config["account_display_name"] = updated["displayName"]
+        self.config["account_avatar_url"] = updated.get("avatarUrl", "")
+        save_config(self.config)
+        self.refresh()
+        return
+
+    def _upload_current_game(self, base: str, token: str) -> None:
+        if not self.game:
+            return
+        self.request_json(
+            base + "/api/me/games",
+            {
+                "document": game_document(self.game),
+                "title": dlf(
+                    "{profile} · {plies} 手",
+                    profile=self.game.profile.title,
+                    plies=len(self.game.state.history),
+                ),
+            },
+            "POST",
+            token,
+        )
+        QMessageBox.information(self, dl("云同步"), dl("当前棋局已上传"))
+
+    def _sync_appearance_preferences(self, base: str, token: str) -> None:
+        mapping = {
+            "boardTheme": "theme",
+            "pageBackground": "background",
+            "pieceStyle": "piece_style",
+            "font": "font",
+            "language": "language",
+            "flipped": "flipped",
+            "musicStyle": "music_style",
+            "volume": "sound_volume",
+            "animation": "animations",
+            "selection": "selection_highlight",
+            "legalTargets": "legal_targets",
+            "captureHints": "capture_hints",
+            "autosave": "autosave",
+            "initialMinutes": "initial_minutes",
+            "countdownSeconds": "countdown_seconds",
+        }
+        preferences = {cloud: self.config.get(local) for cloud, local in mapping.items()}
+        self.request_json(base + "/api/me/preferences", {"preferences": preferences}, "PUT", token)
+        QMessageBox.information(self, dl("云同步"), dl("偏好设置已同步"))
+
+    def _show_cloud_games(self, base: str, token: str) -> None:
+        games = self.request_json(base + "/api/me/games", None, "GET", token)
+        DocumentDialog(
+            dl("云端棋谱"),
+            "\n".join(
+                f"{item['title']} · {dl('已收藏') if item['favorite'] else dl('未收藏')}" for item in games
+            )
+            or dl("暂无云端棋谱"),
+            self,
+        ).exec()
 
     @staticmethod
     def request_json(url: str, payload: object = None, method: str = "GET", token: str = "") -> object:
@@ -2785,6 +2859,7 @@ class MainWindow(QMainWindow):
         self.close_network()
         # G2c：窗口要走就别再替在飞请求保活 —— 放到这里，进程退出前也不留悬挂引用。
         self._pending_http.clear()
+        self._hint_workers.clear()
         self.audio.stop()
         save_config(self.config)
         super().closeEvent(event)

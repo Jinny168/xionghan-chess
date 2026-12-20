@@ -9,11 +9,20 @@ from typing import Any
 from .game import Game
 from .legacy import migrate_legacy_game
 from .model import Color, GameState, Piece, PieceType, UnsupportedSaveError
-from .profiles import RULE_VERSION, RuleProfile, get_profile
+from .profiles import OPTION_ALIASES, RULE_VERSION, RuleProfile, get_profile, validate_rule_options
 from .rules import POSITION_KEY_VERSION
 from .setup import slot_id
 
 FORMAT_VERSION = 1
+
+# ── 存档完整性上限（审计 Q-04）──────────────────────────────────────────────
+# 读档是外部数据进入核心模型的边界。畸形/恶意文档过去可以塞入 30 枚重叠棋子、
+# 没有王的僵尸盘面、或超长 notation；这里统一给结构完整性设上限。
+MAX_DOCUMENT_PIECES = 64
+MAX_DOCUMENT_HISTORY = 2000
+MAX_NOTATION_LENGTH = 500
+MAX_PIECE_ID_LENGTH = 64
+MAX_DOCUMENT_SNAPSHOTS = Game.MAX_SNAPSHOTS
 
 # ── F1-a 旧档迁移 ───────────────────────────────────────────────────────────
 # `95c2784` 把尉/仕对调了开局位，但只有 `desktop_complete` 启用尉；`desktop_classic`
@@ -158,6 +167,81 @@ def _assert_in_bounds(profile: RuleProfile, state: GameState, where: str) -> Non
             raise UnsupportedSaveError(f"{where}坐标越界：row={row}, col={col}（棋盘 {profile.rows}×{profile.cols}）")
 
 
+def _assert_square_in_bounds(profile: RuleProfile, row: int, col: int, where: str) -> None:
+    if row < 0 or col < 0 or row >= profile.rows or col >= profile.cols:
+        raise UnsupportedSaveError(f"{where}坐标越界：row={row}, col={col}（棋盘 {profile.rows}×{profile.cols}）")
+
+
+def _assert_state_integrity(profile: RuleProfile, state: GameState, where: str) -> None:
+    """校验盘面的结构完整性：坐标、唯一占位、棋子 ID、双方各恰好一王、数量上限。"""
+    _assert_in_bounds(profile, state, where)
+    if len(state.pieces) > MAX_DOCUMENT_PIECES:
+        raise UnsupportedSaveError(f"{where}棋子数量超出上限（最多 {MAX_DOCUMENT_PIECES} 枚）")
+    occupied: set[tuple[int, int]] = set()
+    ids: set[str] = set()
+    kings = {Color.RED: 0, Color.BLACK: 0}
+    for piece in state.pieces:
+        row, col = piece.position.row, piece.position.col
+        if (row, col) in occupied:
+            raise UnsupportedSaveError(f"{where}出现重叠棋子：row={row}, col={col}")
+        occupied.add((row, col))
+        if not isinstance(piece.id, str) or not piece.id.strip():
+            raise UnsupportedSaveError(f"{where}棋子缺少有效标识")
+        if len(piece.id) > MAX_PIECE_ID_LENGTH:
+            raise UnsupportedSaveError(f"{where}棋子标识过长（最多 {MAX_PIECE_ID_LENGTH} 个字符）")
+        if piece.id in ids:
+            raise UnsupportedSaveError(f"{where}棋子标识重复：{piece.id}")
+        ids.add(piece.id)
+        if piece.type is PieceType.KING:
+            kings[piece.color] += 1
+    for color in (Color.RED, Color.BLACK):
+        if kings[color] != 1:
+            side = "红方" if color is Color.RED else "黑方"
+            raise UnsupportedSaveError(f"{where}必须恰好包含一枚{side}王（实际 {kings[color]} 枚）")
+
+
+def _assert_history_integrity(profile: RuleProfile, state: GameState, where: str) -> None:
+    if len(state.history) > MAX_DOCUMENT_HISTORY:
+        raise UnsupportedSaveError(f"{where}着法记录超出上限（最多 {MAX_DOCUMENT_HISTORY} 步）")
+    for index, record in enumerate(state.history, start=1):
+        if not isinstance(record.notation, str) or len(record.notation) > MAX_NOTATION_LENGTH:
+            raise UnsupportedSaveError(f"{where}第 {index} 步记谱无效或过长（最多 {MAX_NOTATION_LENGTH} 个字符）")
+        for position in (record.move.source, record.move.target):
+            _assert_square_in_bounds(profile, position.row, position.col, f"{where}第 {index} 步")
+        if len(record.captured) > MAX_DOCUMENT_PIECES:
+            raise UnsupportedSaveError(f"{where}第 {index} 步吃子记录超出上限")
+        for piece in record.captured:
+            _assert_square_in_bounds(profile, piece.position.row, piece.position.col, f"{where}第 {index} 步吃子")
+    for color, items in state.captured.items():
+        if len(items) > MAX_DOCUMENT_PIECES:
+            raise UnsupportedSaveError(f"{where}{color.value}方吃子池超出上限（最多 {MAX_DOCUMENT_PIECES} 枚）")
+        for piece in items:
+            _assert_square_in_bounds(profile, piece.position.row, piece.position.col, f"{where}吃子池")
+
+
+def _normalize_document_options(raw: object) -> dict[str, object]:
+    """把旧别名的规则选项翻译成当前字段，再按 `validate_rule_options` 校验。
+
+    未知键在旧档里直接丢弃（不改变老用户打开旧棋谱的能力），但已知键的值
+    必须是正确类型与范围——``"false"`` 这类字符串不再被当成 truthy 放行。
+    不补默认值：`Game.from_state` 仍以 profile 默认选项为底，旧档只带显式覆盖。
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError("棋谱规则选项必须是对象")
+    translated: dict[str, object] = {}
+    for key, value in raw.items():
+        if not isinstance(key, str):
+            continue
+        if key in {"archer_weak_mode", "sheWeakMode", "she_weak_mode"}:
+            if "archer_enhanced_mode" not in raw:
+                translated["archer_enhanced_mode"] = not bool(value)
+            continue
+        translated[OPTION_ALIASES.get(key, key)] = value
+    return validate_rule_options(translated, reject_unknown=False)
+
+
 def game_from_document(data: dict[str, Any]) -> Game:
     if not isinstance(data, dict):
         raise ValueError("棋谱文件内容无效")
@@ -174,29 +258,46 @@ def game_from_document(data: dict[str, Any]) -> Game:
     raw_state = data.get("state")
     if not isinstance(raw_state, dict):
         raise ValueError("棋谱缺少有效的当前局面")
-    state = GameState.from_dict(raw_state)
+    try:
+        state = GameState.from_dict(raw_state)
+    except UnsupportedSaveError:
+        raise
+    except (KeyError, TypeError, ValueError) as exc:
+        raise UnsupportedSaveError(f"棋谱当前局面结构无效：{exc}") from exc
     profile_id = str(data.get("profileId", state.profile_id))
     if profile_id != state.profile_id:
         raise ValueError("棋谱规则档案与局面不一致")
     _profile = get_profile(profile_id)
-    _assert_in_bounds(_profile, state, "当前局面")
+    _assert_state_integrity(_profile, state, "当前局面")
+    _assert_history_integrity(_profile, state, "当前局面")
     # F1-a：句柄在文档加载边界（见 F1A_LEGACY_GUARD_SQUARES 注释）。
     migrated_pieces = _f1a_migrate_opening_pieces(state, _profile)
     raw_snapshots = data.get("snapshots", [])
     if not isinstance(raw_snapshots, list):
         raise ValueError("棋谱复盘数据无效")
+    if len(raw_snapshots) > MAX_DOCUMENT_SNAPSHOTS:
+        raise UnsupportedSaveError(f"棋谱复盘数据超出上限（最多 {MAX_DOCUMENT_SNAPSHOTS} 步）")
     snapshots: list[dict[str, Any]] = []
     for item in raw_snapshots:
         if not isinstance(item, dict):
             raise ValueError("棋谱复盘数据无效")
-        snapshot = GameState.from_dict(item)
+        try:
+            snapshot = GameState.from_dict(item)
+        except UnsupportedSaveError:
+            raise
+        except (KeyError, TypeError, ValueError) as exc:
+            raise UnsupportedSaveError(f"棋谱复盘第 {len(snapshots) + 1} 步结构无效：{exc}") from exc
         if snapshot.profile_id != profile_id:
             raise ValueError("棋谱包含不同规则档案的局面")
-        _assert_in_bounds(_profile, snapshot, f"复盘第 {len(snapshots) + 1} 步")
+        _assert_state_integrity(_profile, snapshot, f"复盘第 {len(snapshots) + 1} 步")
         snapshots.append(snapshot.to_dict())
     if snapshots and len(snapshots) != len(state.history):
         raise ValueError("棋谱步数与复盘数据不一致")
-    game = Game.from_state(state, data.get("options", {}), _f1a_migrate_setup(data.get("setup"), _profile))
+    try:
+        options = _normalize_document_options(data.get("options", {}))
+    except ValueError as exc:
+        raise UnsupportedSaveError(f"棋谱规则选项无效：{exc}") from exc
+    game = Game.from_state(state, options, _f1a_migrate_setup(data.get("setup"), _profile))
     game._snapshots = snapshots
     # A document written before the pool entered the key cannot be trusted as-is;
     # anything carrying today's marker is loaded verbatim.

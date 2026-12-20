@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -16,18 +17,39 @@ from xionghan_chess.core.storage import (
     game_from_document as game_from_document,
 )
 
+from .atomic import atomic_write_text, backup_path, read_json_with_backup
 from .config import data_dir, games_dir
+from .texts import dlf
+
+LOGGER = logging.getLogger(__name__)
 
 
 def save_game(game: Game, path: str | Path) -> Path:
     target = Path(path)
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(json.dumps(game_document(game), ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(target, json.dumps(game_document(game), ensure_ascii=False, indent=2))
     return target
 
 
 def load_game(path: str | Path) -> Game:
-    return game_from_content(Path(path).read_text(encoding="utf-8"))
+    target = Path(path)
+    try:
+        return game_from_content(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError, KeyError, TypeError) as primary_error:
+        backup = backup_path(target)
+        if backup.is_file():
+            try:
+                content = backup.read_text(encoding="utf-8")
+                game = game_from_content(content)
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            else:
+                LOGGER.warning(dlf("棋谱文件损坏，已从备份恢复：{path}", path=target))
+                try:
+                    atomic_write_text(target, content, backup=False)
+                except OSError:
+                    pass
+                return game
+        raise primary_error
 
 
 def autosave_game(game: Game) -> Path:
@@ -59,8 +81,15 @@ def _statistics_defaults() -> dict[str, Any]:
 
 def load_statistics() -> dict[str, Any]:
     defaults = _statistics_defaults()
+    path = statistics_path()
     try:
-        data = json.loads(statistics_path().read_text(encoding="utf-8"))
+        data, recovered = read_json_with_backup(path)
+        if recovered:
+            LOGGER.warning(dlf("统计文件损坏，已从备份恢复：{path}", path=path))
+            try:
+                atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2), backup=False)
+            except OSError:
+                pass
         if not isinstance(data, dict):
             return defaults
         result = defaults | {
@@ -83,7 +112,8 @@ def load_statistics() -> dict[str, Any]:
                         "wins": int(values.get("wins", 0)),
                     }
         return result
-    except (OSError, ValueError, TypeError):
+    except (OSError, ValueError, TypeError) as exc:
+        LOGGER.warning(dlf("统计文件读取失败，使用默认统计：{path} ({detail})", path=path, detail=exc))
         return defaults
 
 
@@ -109,11 +139,9 @@ def record_result(game: Game, human_color: str) -> dict[str, Any]:
     else:
         stats["losses"] += 1
         stats["winStreak"]["current"] = 0
-    statistics_path().parent.mkdir(parents=True, exist_ok=True)
-    statistics_path().write_text(json.dumps(stats, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(statistics_path(), json.dumps(stats, ensure_ascii=False, indent=2))
     return stats
 
 
 def reset_statistics() -> None:
-    statistics_path().parent.mkdir(parents=True, exist_ok=True)
-    statistics_path().write_text(json.dumps(_statistics_defaults(), ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(statistics_path(), json.dumps(_statistics_defaults(), ensure_ascii=False, indent=2))

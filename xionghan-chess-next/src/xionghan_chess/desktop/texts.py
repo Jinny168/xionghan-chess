@@ -37,6 +37,8 @@ EN: dict[str, str] = {
     "① 选对手：右侧面板有人机 / 双人 / 联机": "① Pick an opponent: AI / two players / online (right panel)",
     "② 走一步：点自己的棋子，再点落点": "② Move: click your piece, then its destination",
     "③ 卡住了：训练里有每日一题，做题时状态栏有提示": "③ Stuck? Training has a daily puzzle; the hint sits in the status bar",
+    # C3 第②步的静态示意棋子：不新增步数，只在这行挂一个徽记样例
+    "徽记示例：射 ✦○（四角星+细环）": "Badge sample: archer ✦○ (four-point star + thin ring)",
     # C2 两段式提示（先指子、再指招）
     "提示": "Hint",
     "先指子，再指招": "Piece first, then the move",
@@ -183,6 +185,12 @@ EN: dict[str, str] = {
     "浅层参考：依据本机浅层搜索，仅供参考。": "Shallow reference: based on a local shallow search, for reference only.",
     "逐手档位（浅层参考）：": "Per-move grades (shallow reference):",
     "沙盘不可用": "Sandbox unavailable",
+    "关键手试走（浅层参考）": "Try key moves (shallow reference)",
+    "点档位标签：从该手之前的局面试走，不写回棋谱": (
+        "Click a grade tag to try from the position before that move; nothing is written back to the record"
+    ),
+    "从该手之前的局面试走；不写回棋谱": "Try from the position before this move; nothing is written back",
+    "该手之前局面无法构造沙盘，暂不可试走": "The position before this move cannot be sandboxed, so trial is disabled",
     # ---- 训练 / 题库 ----
     "导入题库": "Import puzzles",
     "题库导入": "Puzzle import",
@@ -191,12 +199,26 @@ EN: dict[str, str] = {
     "再想想": "Not quite",
     "过关": "Solved",
     "训练完成，可继续自由对弈": "Training complete; free play resumed",
+    # 主题筛选（与难度互斥，避免两个筛选项叠加困惑）
+    "全部难度（按主题）": "All difficulties (by theme)",
+    "全部主题": "All themes",
+    "围杀": "Siege",
+    "守和": "Defence / draw",
+    "射星轨": "Archer star lanes",
+    "兵复活": "Pawn resurrection",
+    "入宫速胜": "Palace invasion",
+    "三连吃": "Triple capture",
+    "主题与难度二选一：选主题后难度不限；改回难度会清空主题": (
+        "Theme and difficulty are one choice at a time: picking a theme drops the difficulty filter; "
+        "picking a difficulty clears the theme"
+    ),
     # ---- 音效 ----
     "部分音效无法播放：": "Some sounds could not play: ",
     "音效加载/播放失败（文件缺失或格式不支持）": "failed to load or play (missing file or unsupported format)",
     "背景音乐加载失败": "background music failed to load",
     "音效不可用：": "Audio unavailable: ",
     # ---- 设置 ----
+    "首屏显示开关": "Visible cues on start",
     "原色（无背景图片）": "Plain (no background)",
     "微软雅黑": "Microsoft YaHei",
     "楷体": "KaiTi",
@@ -243,6 +265,14 @@ TEMPLATES: dict[str, str] = {
     "文件：{path}": "File: {path}",
     "棋谱目录：{path}": "Game folder: {path}",
     "自定义题库读取失败（已忽略）：{exc}": "Could not read the custom puzzle bank (ignored): {exc}",
+    "自定义题库主文件缺失，已从备份恢复。": "Custom puzzle bank file missing; restored from backup.",
+    "自定义题库主文件损坏，已从备份读取：{exc}": "Custom puzzle bank file damaged; loaded from backup: {exc}",
+    "配置文件读取失败，使用默认配置：{path} ({detail})": "Could not read config file; using defaults: {path} ({detail})",
+    "配置文件不是 JSON 对象，使用默认配置：{path}": "Config file is not a JSON object; using defaults: {path}",
+    "配置文件损坏，已从备份恢复：{path}": "Config file was damaged; restored from backup: {path}",
+    "棋谱文件损坏，已从备份恢复：{path}": "Game file was damaged; restored from backup: {path}",
+    "统计文件损坏，已从备份恢复：{path}": "Statistics file was damaged; restored from backup: {path}",
+    "统计文件读取失败，使用默认统计：{path} ({detail})": "Could not read statistics file; using defaults: {path} ({detail})",
     "已导入 {added} 条题目{suffix}。当前自定义题库共 {total} 条。": "Imported {added} puzzle(s){suffix}. Custom bank now has {total}.",
     "没有新增题目（{skipped} 条 id 已存在）。": "Nothing new added ({skipped} id(s) already exist).",
     "，{skipped} 条已存在跳过": ", {skipped} skipped as duplicates",
@@ -275,6 +305,26 @@ TEMPLATES: dict[str, str] = {
     "（仅分析前 {n} 手）": "(first {n} plies only)",
     "无法构造沙盘：{reason}": "Could not build the sandbox: {reason}",
     "本局失分集中在{phase}阶段。": "Losses concentrated in the {phase} phase.",
+    # 复盘关键手试走按钮（dlf 的 key 必须在 TEMPLATES，放 EN 表不会被查到）
+    "第 {ply} 手 · {quality} · 试走": "Move {ply} · {quality} · try",
+    # 训练主题空态：{theme} 是已翻译的主题名
+    "题库暂无「{theme}」主题的题；切回「全部主题」可看全部题目": (
+        "No puzzles tagged “{theme}” yet; switch back to “All themes” to see everything"
+    ),
+}
+
+# 训练主题下拉的**原文**标签（中文原文即 dl() 的 key，英文走 EN 表）。
+# 放在这里而不是 dialogs.py：`test_desktop_texts` 禁止 UI 模块出现裸中文字面量，
+# 而下拉必须在 `addItem` 时按当前语言调 dl()（模块导入时的语言未必是最终语言），
+# 所以 UI 只持有这里的 key。它们是文案源，不是题库标签，别和 PUZZLE_THEME_TAGS 混用。
+TRAINING_THEME_LABELS: dict[str, str] = {
+    "all": "全部主题",
+    "siege": "围杀",
+    "defense": "守和",
+    "archer": "射星轨",
+    "theme_pawn_resurrection": "兵复活",
+    "palace_rush": "入宫速胜",
+    "triple_capture": "三连吃",
 }
 
 # E2 复盘报告：质量分类 id → 中文标签（中文原文即 key，英文走 EN 表）。

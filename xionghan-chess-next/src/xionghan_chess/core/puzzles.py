@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -13,6 +14,17 @@ from .storage import game_document, game_from_document
 # 战役章节（A2）。顺序即推荐推进顺序：先一子杀，再两步、三步、四步。
 # 空串表示"不入章"（走法练习），列表里单独归档在后面。
 CHAPTERS: tuple[str, ...] = ("揭竿", "破釜", "逐鹿", "垓下", "定鼎")
+
+# 训练主题筛选用的受控题库标签。
+# 这些字符串要**逐字**匹配题库 JSON 的 tags 字段（历史数据里就是中文棋子名/规则名），
+# 属于数据键而不是界面文案：任何语言下都不能跟着界面翻译，也不走 dl()。
+# 桌面 UI 只读这张表，不再自带一份中文字面量。
+PUZZLE_THEME_TAGS: dict[str, tuple[str, ...]] = {
+    "archer": ("射",),
+    "theme_pawn_resurrection": ("兵复活",),
+    "palace_rush": ("入宫速胜", "入宫"),
+    "triple_capture": ("三连吃",),
+}
 
 
 def chapter_order(name: str) -> int:
@@ -123,8 +135,26 @@ def piece_type_at(puzzle: Puzzle, position: Position) -> str | None:
     return None
 
 
-def load_puzzles(path: str | Path | None = None) -> list[Puzzle]:
-    source = Path(path) if path else Path(__file__).with_name("data") / "puzzles.json"
+@dataclass(frozen=True, slots=True)
+class _LoadedPuzzles:
+    stamp: tuple[int, int]
+    puzzles: tuple["Puzzle", ...]
+    by_id: dict[str, "Puzzle"]
+
+
+# 审计 Q-06：题库每次请求都读取 346 KB JSON 并重放全部 48 题解法（~56-86 ms）。
+# 按「解析后的绝对路径 + mtime_ns + size」缓存不可变元组，服务端路由再用
+# asyncio.to_thread 读取，避免阻塞事件循环；文件变更（测试临时题库/构建更新）自动失效。
+_PUZZLE_CACHE_LOCK = threading.RLock()
+_PUZZLE_CACHE: dict[str, _LoadedPuzzles] = {}
+_PUZZLE_CACHE_LIMIT = 8
+
+
+def _puzzle_source(path: str | Path | None) -> Path:
+    return Path(path) if path else Path(__file__).with_name("data") / "puzzles.json"
+
+
+def _load_puzzles_uncached(source: Path) -> tuple[Puzzle, ...]:
     raw = json.loads(source.read_text(encoding="utf-8"))
     if not isinstance(raw, list):
         raise ValueError("puzzle collection must be a list")
@@ -155,11 +185,41 @@ def load_puzzles(path: str | Path | None = None) -> list[Puzzle]:
         )
         _validate_solution(puzzle)
         puzzles.append(puzzle)
-    return puzzles
+    return tuple(puzzles)
+
+
+def _loaded_puzzles(path: str | Path | None = None) -> _LoadedPuzzles:
+    source = _puzzle_source(path)
+    key = str(source.resolve())
+    stat = source.stat()
+    stamp = (stat.st_mtime_ns, stat.st_size)
+    with _PUZZLE_CACHE_LOCK:
+        cached = _PUZZLE_CACHE.get(key)
+        if cached is not None and cached.stamp == stamp:
+            return cached
+        puzzles = _load_puzzles_uncached(source)
+        entry = _LoadedPuzzles(stamp, puzzles, {puzzle.id: puzzle for puzzle in puzzles})
+        _PUZZLE_CACHE[key] = entry
+        while len(_PUZZLE_CACHE) > _PUZZLE_CACHE_LIMIT:
+            oldest = next(iter(_PUZZLE_CACHE))
+            if oldest == key:
+                break
+            del _PUZZLE_CACHE[oldest]
+        return entry
+
+
+def load_puzzles(path: str | Path | None = None) -> list[Puzzle]:
+    return list(_loaded_puzzles(path).puzzles)
 
 
 def puzzle_by_id(puzzle_id: str, path: str | Path | None = None) -> Puzzle:
-    puzzle = next((item for item in load_puzzles(path) if item.id == puzzle_id), None)
-    if puzzle is None:
-        raise KeyError(puzzle_id)
-    return puzzle
+    try:
+        return _loaded_puzzles(path).by_id[puzzle_id]
+    except KeyError:
+        raise KeyError(puzzle_id) from None
+
+
+def clear_puzzle_cache() -> None:
+    """清空题库缓存（测试与热重载用；文件 mtime/size 变化已会自动失效）。"""
+    with _PUZZLE_CACHE_LOCK:
+        _PUZZLE_CACHE.clear()

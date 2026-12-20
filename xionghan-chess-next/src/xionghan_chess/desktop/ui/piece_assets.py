@@ -102,11 +102,6 @@ def normalize_style(style: str | None) -> str:
     return style if style in PIECE_BBOX else DEFAULT_STYLE
 
 
-def disk_radius(cell: float) -> float:
-    """盘径半径（= 字形模式的 `0.39 × min(cw, ch)`）。"""
-    return cell * DISK_CELL_RATIO / 2
-
-
 def quantize_edge(dev_edge: float) -> int:
     """把设备像素边长量化到 `EDGE_STEP` 步进（至少一档）。"""
     return max(EDGE_STEP, int(round(dev_edge / EDGE_STEP)) * EDGE_STEP)
@@ -221,11 +216,6 @@ def pixmap(style: str | None, color: Color, piece_type: PieceType, dev_edge: int
 def is_missing(style: str | None, color: Color, piece_type: PieceType) -> bool:
     """该风格下这枚子是否已确认没有可用美术（缺型 / 缺文件 / 坏图）。"""
     return cache_key(style, color, piece_type) in _MISSING
-
-
-def cached_count() -> int:
-    """L1 里已解码（或已判缺）的条目数 —— 用来断言「预热真的发生过」。"""
-    return len(_RAW)
 
 
 def preload(style: str | None) -> int:

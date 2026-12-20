@@ -46,6 +46,7 @@ from PySide6.QtWidgets import (
 )
 
 from xionghan_chess.core import daily as daily_quiz
+from xionghan_chess.core import puzzle_explanations as explanations
 from xionghan_chess.core import puzzles as puzzle_chapters
 from xionghan_chess.core.ai import PUBLIC_DIFFICULTIES, normalize_difficulty
 from xionghan_chess.core.game import Game
@@ -60,13 +61,14 @@ from xionghan_chess.core.profiles import (
 )
 from xionghan_chess.core.setup import profile_slots
 from xionghan_chess.core.storage import game_from_document
+from xionghan_chess.core.training_progress import is_defense_puzzle, is_feature_puzzle
 from xionghan_chess.i18n import normalize_language, t
 
 from .. import training_store
 from ..puzzle_store import available_puzzles, install_puzzles
 from ..sandbox import build_sandbox_game, undo_sandbox_move
 from ..storage import load_game
-from ..texts import difficulty_alias_hint, dl, dlf
+from ..texts import TRAINING_THEME_LABELS, difficulty_alias_hint, dl, dlf
 from . import piece_assets, theme
 from .board_widget import BoardWidget
 from .report import build_report
@@ -74,6 +76,48 @@ from .workers import AnalysisWorker
 
 # 「棋子美术风格」下拉里的回退项：选中它 = 回到 1.7.0 的字形棋子（`piece_render="glyph"`）。
 GLYPH_STYLE_DATA = "glyph"  # 四值之一，见 config.PIECE_STYLES
+
+# 训练主题筛选。主题与难度是**互斥的两个视图**（见 `TrainingDialog._on_*_changed`）：
+# 窗口旧注释担心"再加一个筛选项会让人想两个筛选项怎么叠加"，所以这里不是并列 AND，
+# 而是选主题就把难度切到「全部难度」，选回具体难度就把主题清空。
+TRAINING_THEME_ALL = "all"
+TRAINING_THEMES: tuple[tuple[str, str], ...] = (
+    (TRAINING_THEME_ALL, TRAINING_THEME_LABELS["all"]),
+    ("siege", TRAINING_THEME_LABELS["siege"]),
+    ("defense", TRAINING_THEME_LABELS["defense"]),
+    ("archer", TRAINING_THEME_LABELS["archer"]),
+    ("theme_pawn_resurrection", TRAINING_THEME_LABELS["theme_pawn_resurrection"]),
+    ("palace_rush", TRAINING_THEME_LABELS["palace_rush"]),
+    ("triple_capture", TRAINING_THEME_LABELS["triple_capture"]),
+)
+
+
+def _puzzle_tags(puzzle: object) -> set[str]:
+    return {str(tag) for tag in (getattr(puzzle, "tags", ()) or ())}
+
+
+def puzzle_matches_theme(puzzle: object, theme: str) -> bool:
+    """按受控标签筛主题；识别函数复用 `core.training_progress`，不复制判定口径。
+
+    题库里暂时没有「兵复活 / 入宫速胜 / 三连吃」的专题标签（补题是后续批次的事），
+    所以这三项会筛出空列表并由界面给出明确空态，而不是靠标题文字猜题。
+    """
+    if theme == TRAINING_THEME_ALL:
+        return True
+    tags = _puzzle_tags(puzzle)
+    if theme == "siege":
+        return any(tag.startswith("mate") for tag in tags) or "counter" in tags
+    if theme == "defense":
+        return is_defense_puzzle(puzzle)
+    # 标签是题库里的**数据键**（core/puzzles.py::PUZZLE_THEME_TAGS），
+    # 与界面语言无关：英文模式下也按原值匹配，不能跟着下拉文案翻译。
+    if theme == "archer":
+        return puzzle_chapters.PUZZLE_THEME_TAGS["archer"][0] in tags or (
+            is_feature_puzzle(puzzle) and "feature:archer" in tags
+        )
+    # 后三项目前只预留受控标签；后续补题时按同一口径落 tag，界面代码不用再改。
+    expected = puzzle_chapters.PUZZLE_THEME_TAGS.get(theme, ())
+    return any(tag in tags for tag in expected)
 
 
 def _fit_to_content(dialog: QDialog, ratio: float = 1.2) -> None:
@@ -110,6 +154,47 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         tabs = QTabWidget()
         layout.addWidget(tabs, 1)
+        self._create_game_controls(config)
+        self._create_sound_controls(config)
+        self._create_appearance_controls(config)
+        self._create_toggle_controls(config)
+        game_tab = self._build_game_tab()
+        appearance_tab = self._build_appearance_tab()
+        sound_tab = self._build_sound_tab()
+        self._active_profile_id = config["profile"]
+        self._profile_values = {profile_id: profile_rule_values(profile_id) for profile_id in PROFILES}
+        self._profile_values[self._active_profile_id] = profile_rule_values(
+            self._active_profile_id, config.get("rule_options", {})
+        )
+        self.checks = {}
+        options = PROFILES[self._active_profile_id].options.merged(self._profile_values[self._active_profile_id])
+        rule_page = self._build_rule_page(options)
+        # tab 顺序是产品口径，别随手调：对局设置 → 棋子规则 → 界面 → 声音。
+        # 每页都能通过菜单独立打开（`standalone=True`），所以顺序只影响
+        # 默认构造（多标签形态）与 `Ctrl+,` 落在哪一页。
+        tabs.addTab(game_tab, t("settings.game_tab", self.language))
+        tabs.addTab(rule_page, t("settings.piece_rules_tab", self.language))
+        tabs.addTab(appearance_tab, t("settings.appearance_tab", self.language))
+        tabs.addTab(sound_tab, t("settings.sound_tab", self.language))
+        self.profile.currentIndexChanged.connect(self._profile_changed)
+        self._update_piece_availability()
+        self._sync_option_dependencies()
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(t("action.confirm", self.language))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(t("action.cancel", self.language))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        tabs.setCurrentIndex(max(0, min(tabs.count() - 1, int(initial_tab))))
+        self.tabs = tabs
+        if standalone:
+            # 拆成独立窗口：只留当前页。标签栏一藏，它就是一个普通的设置窗口，
+            # 菜单里四个入口各开各的，不用先开总设置再找标签。
+            tabs.tabBar().setVisible(False)
+            self.setWindowTitle(tabs.tabText(tabs.currentIndex()))
+            self.resize(560, min(700, max(360, self.sizeHint().height())))
+
+    def _create_game_controls(self, config: dict) -> None:
         self.profile = QComboBox()
         [self.profile.addItem(t(f"profile.{p.id}", self.language), p.id) for p in PROFILES.values()]
         self.profile.setCurrentIndex(max(0, self.profile.findData(config["profile"])))
@@ -163,6 +248,8 @@ class SettingsDialog(QDialog):
         ]
         self.countdown.addItem(t("option.off", self.language), 0)
         self.countdown.setCurrentIndex(max(0, self.countdown.findData(config.get("countdown_seconds", 30))))
+
+    def _create_sound_controls(self, config: dict) -> None:
         self.sound = QCheckBox(t("settings.sound_effects", self.language))
         self.sound.setChecked(config["sound"])
         self.music = QCheckBox(t("settings.music", self.language))
@@ -181,6 +268,8 @@ class SettingsDialog(QDialog):
         self.music_volume = QSlider(Qt.Orientation.Horizontal)
         self.music_volume.setRange(0, 100)
         self.music_volume.setValue(config.get("music_volume", 40))
+
+    def _create_appearance_controls(self, config: dict) -> None:
         self.theme = QComboBox()
         [
             (self.theme.addItem(t(f"option.theme_{value}", self.language), value))
@@ -223,6 +312,8 @@ class SettingsDialog(QDialog):
                 _item = self.piece_style.model().item(_index)
                 if _item is not None:
                     _item.setEnabled(False)
+
+    def _create_toggle_controls(self, config: dict) -> None:
         self.animations = QCheckBox(t("settings.animation", self.language))
         self.animations.setChecked(config.get("animations", True))
         self.selection_highlight = QCheckBox(t("settings.selection", self.language))
@@ -236,15 +327,26 @@ class SettingsDialog(QDialog):
         self.archer_star_hints.setToolTip(t("settings.star_hints_hint", self.language))
         self.high_contrast = QCheckBox(t("settings.high_contrast_pieces", self.language))
         self.high_contrast.setChecked(config.get("high_contrast_pieces", False))
+        self.high_contrast.setObjectName("firstScreenHighContrast")
         self.piece_badges = QCheckBox(t("settings.piece_badges", self.language))
         self.piece_badges.setChecked(config.get("piece_badges", False))
+        self.piece_badges.setObjectName("firstScreenPieceBadges")
         self.taunts = QCheckBox("棋灵挑衅短语" if self.language != "en" else "AI taunts")
         self.taunts.setChecked(config.get("taunts", True))
         self.autosave = QCheckBox(t("settings.autosave_desktop", self.language))
         self.autosave.setChecked(config.get("autosave", True))
 
+    def _build_game_tab(self) -> QWidget:
         game_tab = QWidget()
         game_layout = QVBoxLayout(game_tab)
+        # 高对比 / 徽记从「界面」页提到默认设置页首屏：它们是玩家找得到才会用的线索，
+        # 藏在字体和背景下面等于默认态永远无人问津。两个既有开关只换位置，不改默认值。
+        shortcuts = QGroupBox(dl("首屏显示开关"))
+        shortcut_layout = QHBoxLayout(shortcuts)
+        shortcut_layout.addWidget(self.high_contrast)
+        shortcut_layout.addWidget(self.piece_badges)
+        shortcut_layout.addStretch()
+        game_layout.addWidget(shortcuts)
         game_form = QFormLayout()
         game_form.addRow(t("settings.game_mode", self.language), self.game_mode)
         game_form.addRow(t("settings.profile", self.language), self.profile)
@@ -255,9 +357,10 @@ class SettingsDialog(QDialog):
         game_form.addRow(t("desktop.first_move", self.language), self.first_move)
         game_layout.addLayout(game_form)
         game_layout.addWidget(self.autosave)
+        game_layout.addStretch()
+        return game_tab
 
-        # 「界面」与「声音」拆成两页：它们没有共同项，挤在一页里想关掉 BGM 得跟
-        # 字体/主题/棋子风格一起翻（4 个 tab 的顺序由下面统一的 addTab 决定）。
+    def _build_appearance_tab(self) -> QWidget:
         appearance_tab = QWidget()
         appearance_form = QFormLayout(appearance_tab)
         appearance_form.addRow(t("language.label", self.language), self.language_select)
@@ -278,10 +381,10 @@ class SettingsDialog(QDialog):
         appearance_form.addRow(t("settings.legal_targets", self.language), self.legal_targets)
         appearance_form.addRow(t("settings.capture_hints", self.language), self.capture_hints)
         appearance_form.addRow(t("settings.star_hints", self.language), self.archer_star_hints)
-        appearance_form.addRow(t("settings.high_contrast_pieces", self.language), self.high_contrast)
-        appearance_form.addRow(t("settings.piece_badges", self.language), self.piece_badges)
         appearance_form.addRow("棋灵挑衅" if self.language != "en" else "AI taunts", self.taunts)
+        return appearance_tab
 
+    def _build_sound_tab(self) -> QWidget:
         sound_tab = QWidget()
         sound_form = QFormLayout(sound_tab)
         sound_form.addRow(t("settings.sound_effects", self.language), self.sound)
@@ -290,15 +393,9 @@ class SettingsDialog(QDialog):
         sound_form.addRow(t("settings.music", self.language), self.music)
         sound_form.addRow(t("settings.music_style", self.language), self.music_style)
         sound_form.addRow(t("settings.music_volume", self.language), self.music_volume)
+        return sound_tab
 
-        self._active_profile_id = config["profile"]
-        self._profile_values = {profile_id: profile_rule_values(profile_id) for profile_id in PROFILES}
-        self._profile_values[self._active_profile_id] = profile_rule_values(
-            self._active_profile_id, config.get("rule_options", {})
-        )
-        self.checks = {}
-        options = PROFILES[self._active_profile_id].options.merged(self._profile_values[self._active_profile_id])
-        game_layout.addStretch()
+    def _build_rule_page(self, options: object) -> QWidget:
         # 通用裁定（自我将军 / 三次重复）属于**规则**，不属于「开一局怎么开」——
         # 它们留在对局设置页会让「这局判定变了」和「我设了时间」混在一处。
         rule_page = QWidget()
@@ -357,30 +454,7 @@ class SettingsDialog(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setWidget(content)
         rule_layout.addWidget(scroll, 1)
-        # tab 顺序是产品口径，别随手调：对局设置 → 棋子规则 → 界面 → 声音。
-        # 每页都能通过菜单独立打开（`standalone=True`），所以顺序只影响
-        # 默认构造（多标签形态）与 `Ctrl+,` 落在哪一页。
-        tabs.addTab(game_tab, t("settings.game_tab", self.language))
-        tabs.addTab(rule_page, t("settings.piece_rules_tab", self.language))
-        tabs.addTab(appearance_tab, t("settings.appearance_tab", self.language))
-        tabs.addTab(sound_tab, t("settings.sound_tab", self.language))
-        self.profile.currentIndexChanged.connect(self._profile_changed)
-        self._update_piece_availability()
-        self._sync_option_dependencies()
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(t("action.confirm", self.language))
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(t("action.cancel", self.language))
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        tabs.setCurrentIndex(max(0, min(tabs.count() - 1, int(initial_tab))))
-        self.tabs = tabs
-        if standalone:
-            # 拆成独立窗口：只留当前页。标签栏一藏，它就是一个普通的设置窗口，
-            # 菜单里四个入口各开各的，不用先开总设置再找标签。
-            tabs.tabBar().setVisible(False)
-            self.setWindowTitle(tabs.tabText(tabs.currentIndex()))
-            self.resize(560, min(700, max(360, self.sizeHint().height())))
+        return rule_page
 
     def open_piece_atlas(self) -> None:
         """打开棋子图谱（与应用菜单「帮助 → 棋子图谱」同一个窗口）。
@@ -624,6 +698,9 @@ class ReplayDialog(QDialog):
         self._sandbox_active = False
         self._sandbox_game: Game | None = None
         self._sandbox_source_history: int | None = None
+        self._sandbox_trial = False  # 关键手试走：只走一步看看，不提供沙盘内悔棋
+        self._sandbox_source_step = -1
+        self._key_move_buttons: list[QPushButton] = []
         layout = QVBoxLayout(self)
         self.info = QLabel()
         self.info.setAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -666,6 +743,16 @@ class ReplayDialog(QDialog):
         self.tabs.addTab(sandbox_panel, t("desktop.sandbox_tab", self.language))
         self.tabs.currentChanged.connect(self._on_sandbox_tab)
         side_layout.addWidget(self.tabs, 1)
+        # 分析完成后才填这组档位标签：点它以该手**之前**的局面进沙盘试走。
+        self.key_move_panel = QGroupBox(dl("关键手试走（浅层参考）"))
+        key_panel_layout = QVBoxLayout(self.key_move_panel)
+        key_hint = QLabel(dl("点档位标签：从该手之前的局面试走，不写回棋谱"))
+        key_hint.setWordWrap(True)
+        key_panel_layout.addWidget(key_hint)
+        self._key_move_layout = QVBoxLayout()
+        key_panel_layout.addLayout(self._key_move_layout)
+        self.key_move_panel.setVisible(False)
+        side_layout.addWidget(self.key_move_panel)
         split.addWidget(side)
         split.setSizes([700, 230])
         controls = QHBoxLayout()
@@ -716,28 +803,37 @@ class ReplayDialog(QDialog):
         timer = getattr(self.parent(), "thinking_timer", None)
         return bool(timer is not None and timer.isActive())
 
-    def _sandbox_source(self) -> Game | None:
-        """G5：只从 `snapshots[-1]` 取源，绝不把权威 Game 交出去。
+    def _sandbox_source(self, step: int = -1) -> Game | None:
+        """G5：从指定快照取源（默认最后节点），绝不把权威 Game 交出去。
 
-        构造失败时异常**上抛给调用方**：沙盘起不来必须说清原因，静默置灰等于把
-        "点了没反应"留给玩家。隔离语义不变 —— 这里产出的始终是 `clone()` 副本。
+        关键手试走传 `ply - 1`：复盘快照 `step` 是"第 step 手走完之后"，所以
+        "该手之前"就是前一格。这里只选源，真正的沙盘仍由 `build_sandbox_game()`
+        统一构造 —— 不为历史局面另开一条构造路径。
         """
         if not self.snapshots:
             return None
-        return Game.from_state(self.snapshots[-1].clone(), self.options, setup=self.setup)
+        index = step if step >= 0 else len(self.snapshots) + step
+        if index < 0 or index >= len(self.snapshots):
+            return None
+        return Game.from_state(self.snapshots[index].clone(), self.options, setup=self.setup)
 
     def _sandbox_build_failed(self, exc: Exception) -> None:
         """沙盘副本构造失败：把原因告诉用户，并把状态行还给"进入沙盘"提示。"""
         QMessageBox.warning(self, dl("沙盘不可用"), dlf("无法构造沙盘：{reason}", reason=exc))
         self._refresh_sandbox_status()
 
-    def _build_sandbox(self) -> Game | None:
-        """取当前回看节点的沙盘副本；失败时告警并返回 None（绝不返回权威 Game）。"""
+    def _build_sandbox(self, step: int = -1, *, silent: bool = False) -> Game | None:
+        """按既有 `build_sandbox_game()` 路径造副本；失败时返回 None。
+
+        `silent=True` 只用于给关键手入口做可达性预检：构造不了的条目要灰掉，
+        不能在分析刚结束时连弹几个警告框。
+        """
         try:
-            source = self._sandbox_source()
+            source = self._sandbox_source(step)
             return None if source is None else build_sandbox_game(source)
         except Exception as exc:  # noqa: BLE001 —— 只读副本构造，失败必须说明原因
-            self._sandbox_build_failed(exc)
+            if not silent:
+                self._sandbox_build_failed(exc)
             return None
 
     def _on_sandbox_tab(self, index: int) -> None:
@@ -745,6 +841,27 @@ class ReplayDialog(QDialog):
             self._sandbox_enter()
         else:
             self._sandbox_exit()
+
+    def _activate_sandbox(self, sandbox: Game, *, step: int, trial: bool) -> None:
+        """唯一的"棋盘改指向沙盘"入口；普通沙盘与关键手试走只差 trial 标记。"""
+        self._sandbox_game = sandbox
+        self._sandbox_active = True
+        self._sandbox_trial = trial
+        self._sandbox_source_step = step
+        authoritative = getattr(self.parent(), "game", None)
+        self._sandbox_source_history = len(authoritative.state.history) if authoritative else None
+        # 信号层隔离：复盘棋盘在这条链路上只发给沙盘自己的 move()，不碰 app.human_move。
+        # 进入路径都有 `_sandbox_active` 守卫，退出路径负责断开，无需在这里猜着 disconnect。
+        self.board.move_requested.connect(self._sandbox_move)
+        self.board.set_game(sandbox, Color.RED, True)
+        self.board.interactive = True
+        self.slider.setEnabled(False)
+        self.moves.setEnabled(False)
+        self.play.setEnabled(False)
+        # 关键手试走明确不做沙盘内悔棋：隐藏 + 禁用，底层 API 原样留给普通沙盘。
+        self.sandbox_undo.setVisible(not trial)
+        self.sandbox_undo.setEnabled(not trial)
+        self._refresh_sandbox_status()
 
     def _sandbox_enter(self) -> None:
         if self._sandbox_active or self._ai_thinking():
@@ -754,18 +871,20 @@ class ReplayDialog(QDialog):
         if sandbox is None:
             self._refresh_sandbox_status()
             return
-        self._sandbox_game = sandbox
-        self._sandbox_active = True
-        authoritative = getattr(self.parent(), "game", None)
-        self._sandbox_source_history = len(authoritative.state.history) if authoritative else None
-        # 信号层隔离：复盘棋盘在这条链路上只发给沙盘自己的 move()，不碰 app.human_move。
-        self.board.move_requested.connect(self._sandbox_move)
-        self.board.set_game(self._sandbox_game, Color.RED, True)
-        self.board.interactive = True
-        self.slider.setEnabled(False)
-        self.moves.setEnabled(False)
-        self.play.setEnabled(False)
-        self._refresh_sandbox_status()
+        self._activate_sandbox(sandbox, step=-1, trial=False)
+
+    def _try_key_move(self, ply: int) -> None:
+        """从关键手**之前**的快照试走；关掉入口时既不写谱也不碰权威局。"""
+        if self._sandbox_active or self._ai_thinking():
+            self._refresh_sandbox_status()
+            return
+        step = ply - 1
+        sandbox = self._build_sandbox(step)
+        if sandbox is None:
+            self._refresh_sandbox_status()
+            return
+        self._activate_sandbox(sandbox, step=step, trial=True)
+        self.tabs.setCurrentIndex(1)  # 试走入口在复盘侧栏，切过去才能落子
 
     def _sandbox_exit(self) -> None:
         if not self._sandbox_active:
@@ -777,6 +896,9 @@ class ReplayDialog(QDialog):
         self._sandbox_active = False
         self._sandbox_game = None
         self._sandbox_source_history = None
+        self._sandbox_trial = False
+        self._sandbox_source_step = -1
+        self.sandbox_undo.setVisible(True)
         self.board.interactive = False
         self.slider.setEnabled(True)
         self.moves.setEnabled(True)
@@ -791,7 +913,7 @@ class ReplayDialog(QDialog):
     def _sandbox_reset(self) -> None:
         if not self._sandbox_active:
             return
-        sandbox = self._build_sandbox()
+        sandbox = self._build_sandbox(self._sandbox_source_step)
         if sandbox is None:
             return  # 构造失败时保持当前沙盘不动（_build_sandbox 已提示原因）
         self._sandbox_game = sandbox
@@ -806,7 +928,7 @@ class ReplayDialog(QDialog):
         self._refresh_sandbox_status()
 
     def _sandbox_undo(self) -> None:
-        if not self._sandbox_active or self._sandbox_game is None:
+        if self._sandbox_trial or not self._sandbox_active or self._sandbox_game is None:
             return
         if not undo_sandbox_move(self._sandbox_game):
             self.sandbox_hint.setText(t("desktop.sandbox_no_undo", self.language))
@@ -815,7 +937,7 @@ class ReplayDialog(QDialog):
         """G2/G6/G7：AI 思考中置灰；对局已前进则冻结并提示，绝不自动跟随。"""
         thinking = self._ai_thinking()
         self.sandbox_enter.setEnabled(bool(self.snapshots) and not thinking and not self._sandbox_active)
-        self.sandbox_undo.setEnabled(self._sandbox_active and not thinking)
+        self.sandbox_undo.setEnabled(self._sandbox_active and not thinking and not self._sandbox_trial)
         self.sandbox_reset.setEnabled(self._sandbox_active and not thinking)
         self.sandbox_exit.setEnabled(self._sandbox_active)
         stale = False
@@ -837,6 +959,36 @@ class ReplayDialog(QDialog):
         else:
             text = t("desktop.sandbox_hint", self.language)
         self.sandbox_hint.setText(text)
+
+    def _rebuild_key_move_entries(self, key_moves: list[dict[str, object]]) -> None:
+        """把报告的关键手档位转成可点标签；构造不了的条目灰掉而不是硬开。"""
+        while self._key_move_layout.count():
+            item = self._key_move_layout.takeAt(0)
+            widget = item.widget()
+            if widget is not None:
+                widget.deleteLater()
+        self._key_move_buttons = []
+
+        for move in key_moves:
+            ply = int(move.get("ply", 0))
+            quality = str(move.get("quality_label", ""))
+            button = QPushButton(dlf("第 {ply} 手 · {quality} · 试走", ply=ply, quality=quality))
+            button.setObjectName(f"keyMoveTrial{ply}")
+            reachable = (
+                1 <= ply < len(self.snapshots)
+                and not self._ai_thinking()
+                and self._build_sandbox(ply - 1, silent=True) is not None
+            )
+            button.setEnabled(reachable)
+            button.setToolTip(
+                dl("从该手之前的局面试走；不写回棋谱")
+                if reachable
+                else dl("该手之前局面无法构造沙盘，暂不可试走")
+            )
+            button.clicked.connect(lambda _checked=False, p=ply: self._try_key_move(p))
+            self._key_move_layout.addWidget(button)
+            self._key_move_buttons.append(button)
+        self.key_move_panel.setVisible(bool(self._key_move_buttons))
 
     def show_analysis(self) -> None:
         # 阶段0 S0-C：analyze_game 原先在 GUI 线程同步跑，复盘窗直接冻结。
@@ -877,6 +1029,7 @@ class ReplayDialog(QDialog):
             lines.append(dlf("（仅分析前 {n} 手）", n=capped))
         lines.append("")
         report = build_report(result)
+        self._rebuild_key_move_entries(report.key_moves)
         lines.extend(report.lines)
         lines.append("")
         # 呈现轻量非权威（P0-1）：逐手只留档位，不显示分值。
@@ -973,11 +1126,23 @@ class TrainingDialog(QDialog):
         self.level.addItem(t("desktop.beginner", lang), "beginner")
         self.level.addItem(t("desktop.advanced", lang), "advanced")
         self.level.addItem(t("desktop.master", lang), "master")
+        # 主题筛选时把难度切到「全部难度」；索引 0 仍是 beginner，兼容既有导入题测试。
+        self.level.addItem(dl("全部难度（按主题）"), None)
+        self.level.setObjectName("trainingDifficulty")
+        self.theme = QComboBox()
+        for data, label in TRAINING_THEMES:
+            self.theme.addItem(dl(label), data)
+        self.theme.setObjectName("trainingTheme")
         filters.addWidget(self.level)
+        filters.addWidget(self.theme)
         import_button = QPushButton(t("desktop.import_puzzles", lang))
         import_button.clicked.connect(self.import_puzzles)
         filters.addWidget(import_button)
         layout.addLayout(filters)
+        hint = QLabel(dl("主题与难度二选一：选主题后难度不限；改回难度会清空主题"))
+        hint.setObjectName("trainingFilterHint")
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
         self.list = QListWidget()
         self.list.itemDoubleClicked.connect(lambda _: self.start_selected())
         layout.addWidget(self.list, 1)
@@ -993,8 +1158,38 @@ class TrainingDialog(QDialog):
         actions.addWidget(start)
         actions.addWidget(close)
         layout.addLayout(actions)
-        self.level.currentIndexChanged.connect(self.reload)
+        self._updating_filters = False
+        self._last_difficulty_index = 0
+        self.level.currentIndexChanged.connect(self._on_level_changed)
+        self.theme.currentIndexChanged.connect(self._on_theme_changed)
         self.puzzles = []
+        self.reload()
+
+    def _on_theme_changed(self, _index: int) -> None:
+        """主题生效时难度让位；切回「全部主题」则恢复上一次的具体难度。"""
+        if self._updating_filters:
+            return
+        self._updating_filters = True
+        try:
+            if self.theme.currentData() != TRAINING_THEME_ALL:
+                self.level.setCurrentIndex(self.level.findData(None))
+            elif self.level.currentData() is None:
+                self.level.setCurrentIndex(self._last_difficulty_index)
+        finally:
+            self._updating_filters = False
+        self.reload()
+
+    def _on_level_changed(self, _index: int) -> None:
+        """选回具体难度就清空主题，始终只有一个筛选维度在生效。"""
+        if self._updating_filters:
+            return
+        self._updating_filters = True
+        try:
+            if self.level.currentData() is not None:
+                self._last_difficulty_index = self.level.currentIndex()
+                self.theme.setCurrentIndex(self.theme.findData(TRAINING_THEME_ALL))
+        finally:
+            self._updating_filters = False
         self.reload()
 
     def reload(self) -> None:
@@ -1002,7 +1197,13 @@ class TrainingDialog(QDialog):
         all_puzzles, warning = available_puzzles()
         self.daily_puzzles = all_puzzles
         self.daily_puzzle = daily_quiz.pick_daily(all_puzzles, date.today())
-        self.puzzles = [item for item in all_puzzles if item.difficulty == self.level.currentData()]
+        difficulty = self.level.currentData()
+        theme = self.theme.currentData()
+        self.puzzles = [
+            item
+            for item in all_puzzles
+            if (difficulty is None or item.difficulty == difficulty) and puzzle_matches_theme(item, theme)
+        ]
         self.list.clear()
         # 批次 A：解锁状态与星级从 training_store 读（章节顺序仍从 core.CHAPTERS）。
         state = training_store.read(self.config)
@@ -1043,6 +1244,13 @@ class TrainingDialog(QDialog):
                     # 锁定题不可选（flags 保持非 NoItemFlags，仍带 id，满足分组测试契约）
                     item.setFlags(item.flags() & ~Qt.ItemFlag.ItemIsEnabled)
                 self.list.addItem(item)
+        if not self.puzzles and theme != TRAINING_THEME_ALL:
+            name = next(label for data, label in TRAINING_THEMES if data == theme)
+            note = QListWidgetItem(
+                dlf("题库暂无「{theme}」主题的题；切回「全部主题」可看全部题目", theme=dl(name))
+            )
+            note.setFlags(Qt.ItemFlag.NoItemFlags)
+            self.list.addItem(note)
         if warning:
             # 自定义题库坏了不该让窗口打不开 —— 但要让人知道它被忽略了
             note = QListWidgetItem("⚠ " + warning)
@@ -1105,10 +1313,18 @@ class TrainingDialog(QDialog):
 
     def show_hint(self) -> None:
         puzzle = self.current()
+        parts: list[str] = []
+        if puzzle and puzzle.hints:
+            parts.append(puzzle.hints[0])
+        if puzzle:
+            # 解析跟在原有指路提示之后，作为最后一条；drill 没有解析就不追加。
+            explanation = explanations.hint_for(puzzle.id)
+            if explanation:
+                parts.append(explanation)
         QMessageBox.information(
             self,
             t("desktop.hint", self.language),
-            puzzle.hints[0] if puzzle and puzzle.hints else t("desktop.select_puzzle", self.language),
+            "\n\n".join(parts) if parts else t("desktop.select_puzzle", self.language),
         )
 
     def start_selected(self) -> None:

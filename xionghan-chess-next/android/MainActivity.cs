@@ -29,6 +29,8 @@ public sealed class MainActivity : Activity
     string serverUrl = DefaultServerUrl;
     bool showingServerPage;
     bool checkingServer;
+    bool bridgeAttached;
+    bool currentPageTrusted;
     int consecutiveFailures;
     string L(string zh, string en) =>
         System.Globalization.CultureInfo.CurrentUICulture.TwoLetterISOLanguageName == "en" ? en : zh;
@@ -44,15 +46,19 @@ public sealed class MainActivity : Activity
             webView.Settings.JavaScriptEnabled = true;
             webView.Settings.DomStorageEnabled = true;
             webView.Settings.MediaPlaybackRequiresUserGesture = false;
-            webView.Settings.AllowFileAccess = true;
-            webView.Settings.MixedContentMode = MixedContentHandling.CompatibilityMode;
+            // 审计 Q-09：离线页走 file:///android_asset（不受 AllowFileAccess 影响），
+            // 关闭任意文件/内容访问与混合内容；JS Bridge 改为按可信 URL 动态注入。
+            webView.Settings.AllowFileAccess = false;
+            webView.Settings.AllowContentAccess = false;
+            webView.Settings.AllowFileAccessFromFileURLs = false;
+            webView.Settings.AllowUniversalAccessFromFileURLs = false;
+            webView.Settings.MixedContentMode = MixedContentHandling.NeverAllow;
             webView.Settings.SetSupportZoom(false);
             webView.Settings.BuiltInZoomControls = false;
             webView.Settings.DisplayZoomControls = false;
             webView.SetWebViewClient(new GameWebViewClient(this));
             webView.SetWebChromeClient(new GameWebChromeClient(this));
             gameBridge = new GameBridge(this);
-            webView.AddJavascriptInterface(gameBridge, "XionghanAndroid");
             webView.SetBackgroundColor(Android.Graphics.Color.Rgb(241, 223, 183));
             SetContentView(webView);
 
@@ -136,6 +142,12 @@ public sealed class MainActivity : Activity
                 var url = input.Text?.Trim();
                 if (string.IsNullOrWhiteSpace(url)) url = initial;
                 serverUrl = NormalizeServerUrl(url);
+                if (!IsAllowedServerUrl(serverUrl))
+                {
+                    serverUrl = NormalizeServerUrl(GetSharedPreferences(PreferencesName, FileCreationMode.Private)?.GetString(ServerUrlKey, DefaultServerUrl) ?? DefaultServerUrl);
+                    Toast.MakeText(this, L("服务器地址必须使用 HTTPS（仅 10.0.2.2 / localhost 可用 HTTP）", "Server URL must use HTTPS (HTTP is allowed only for 10.0.2.2 / localhost)"), ToastLength.Long)?.Show();
+                    return;
+                }
                 GetSharedPreferences(PreferencesName, FileCreationMode.Private)?.Edit()
                     ?.PutString(ServerUrlKey, serverUrl).Apply();
                 _ = CheckServerAsync(true);
@@ -149,6 +161,89 @@ public sealed class MainActivity : Activity
     {
         var url = string.IsNullOrWhiteSpace(value) ? DefaultServerUrl : value.Trim();
         return url.EndsWith('/') ? url : url + "/";
+    }
+
+    internal bool IsAllowedServerUrl(string? value)
+    {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri) || string.IsNullOrEmpty(uri.Host))
+            return false;
+        if (string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+            return false;
+        // 明文 HTTP 只允许本机模拟器/回环开发地址；局域网/公网服务必须走 HTTPS。
+        return uri.Host.Equals("10.0.2.2", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("127.0.0.1", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+    }
+
+    internal bool IsTrustedServerUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return false;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var target)
+            || !Uri.TryCreate(serverUrl, UriKind.Absolute, out var server))
+            return false;
+        return string.Equals(target.Scheme, server.Scheme, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(target.Host, server.Host, StringComparison.OrdinalIgnoreCase)
+            && target.Port == server.Port;
+    }
+
+    internal bool IsTrustedUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return false;
+        if (url.StartsWith(OfflineWelcomeUrl, StringComparison.OrdinalIgnoreCase)
+            || url.StartsWith("file:///android_asset/offline/", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return IsTrustedServerUrl(url);
+    }
+
+    internal bool IsCurrentPageTrusted() => currentPageTrusted;
+
+    void SyncJavascriptBridge(string? url)
+    {
+        var trusted = IsTrustedUrl(url);
+        currentPageTrusted = trusted;
+        if (webView is null || gameBridge is null)
+            return;
+        if (trusted && !bridgeAttached)
+        {
+            webView.AddJavascriptInterface(gameBridge, "XionghanAndroid");
+            bridgeAttached = true;
+        }
+        else if (!trusted && bridgeAttached)
+        {
+            webView.RemoveJavascriptInterface("XionghanAndroid");
+            bridgeAttached = false;
+        }
+    }
+
+    void OpenExternalUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+            return;
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
+            return;
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase))
+            return;
+        try
+        {
+            StartActivity(new Intent(Intent.ActionView, Android.Net.Uri.Parse(uri.AbsoluteUri)));
+        }
+        catch (ActivityNotFoundException)
+        {
+            Toast.MakeText(this, L("没有可用的浏览器", "No browser available"), ToastLength.Short)?.Show();
+        }
+    }
+
+    internal bool HandleNavigation(string? url)
+    {
+        if (IsTrustedUrl(url))
+            return false;
+        OpenExternalUrl(url);
+        return true;
     }
 
     internal void LoadOfflineGame(string message)
@@ -175,6 +270,8 @@ public sealed class MainActivity : Activity
         checkingServer = true;
         try
         {
+            if (!IsAllowedServerUrl(serverUrl))
+                throw new InvalidOperationException("server url must be HTTPS or local development address");
             using var response = await healthClient.GetAsync(new Uri(new Uri(serverUrl), "api/health"));
             if (!response.IsSuccessStatusCode) throw new HttpRequestException($"HTTP {(int)response.StatusCode}");
             consecutiveFailures = 0;
@@ -232,6 +329,8 @@ public sealed class MainActivity : Activity
 
     internal void SaveGameFile(string filename, string content)
     {
+        if (string.IsNullOrWhiteSpace(filename) || filename.Length > 128 || content.Length > 8 * 1024 * 1024)
+            return;
         pendingGameContent = content;
         var intent = new Intent(Intent.ActionCreateDocument);
         intent.AddCategory(Intent.CategoryOpenable);
@@ -330,6 +429,7 @@ public sealed class MainActivity : Activity
         healthClient.Dispose();
         webView?.StopLoading();
         webView?.RemoveJavascriptInterface("XionghanAndroid");
+        bridgeAttached = false;
         webView?.Destroy();
         webView = null;
         base.OnDestroy();
@@ -338,11 +438,26 @@ public sealed class MainActivity : Activity
     [Android.Runtime.Preserve(AllMembers = true)]
     sealed class GameWebViewClient(MainActivity activity) : WebViewClient
     {
+        public override void OnPageStarted(WebView? view, string? url, Android.Graphics.Bitmap? favicon)
+        {
+            base.OnPageStarted(view, url, favicon);
+            // 可信页面（离线资产 / 已配置的服务器同源）才注入 JS Bridge。
+            activity.SyncJavascriptBridge(url);
+        }
+
+        public override bool ShouldOverrideUrlLoading(WebView? view, IWebResourceRequest? request)
+            => activity.HandleNavigation(request?.Url?.ToString());
+
+#pragma warning disable CS0672
+        public override bool ShouldOverrideUrlLoading(WebView? view, string? url)
+            => activity.HandleNavigation(url);
+#pragma warning restore CS0672
+
         public override void OnPageFinished(WebView? view, string? url)
         {
             base.OnPageFinished(view, url);
             activity.RequestGameRedraw();
-            if (!string.IsNullOrWhiteSpace(url) && url.StartsWith(activity.serverUrl, StringComparison.OrdinalIgnoreCase))
+            if (activity.IsTrustedServerUrl(url))
             {
                 activity.showingServerPage = true;
                 activity.consecutiveFailures = 0;
@@ -375,19 +490,28 @@ public sealed class MainActivity : Activity
         [Export("saveGame")]
         public void SaveGame(string filename, string content)
         {
+            if (!activity.IsCurrentPageTrusted()) return;
             activity.RunOnUiThread(() => activity.SaveGameFile(filename, content));
         }
 
         [JavascriptInterface]
         [Export("retryServer")]
-        public void RetryServer() => _ = activity.CheckServerAsync(true);
+        public void RetryServer()
+        {
+            if (!activity.IsCurrentPageTrusted()) return;
+            _ = activity.CheckServerAsync(true);
+        }
 
         [JavascriptInterface]
         [Export("openServerSettings")]
-        public void OpenServerSettings() => activity.RunOnUiThread(() => activity.ShowServerDialog(activity.serverUrl));
+        public void OpenServerSettings()
+        {
+            if (!activity.IsCurrentPageTrusted()) return;
+            activity.RunOnUiThread(() => activity.ShowServerDialog(activity.serverUrl));
+        }
 
         [JavascriptInterface]
         [Export("getServerUrl")]
-        public string GetServerUrl() => activity.serverUrl;
+        public string GetServerUrl() => activity.IsCurrentPageTrusted() ? activity.serverUrl : string.Empty;
     }
 }

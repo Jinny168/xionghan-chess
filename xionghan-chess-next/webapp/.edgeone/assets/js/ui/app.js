@@ -17,6 +17,7 @@ import * as net from '../net.js';
 import * as cloud from './cloud.js';
 import { BoardRenderer } from './board.js';
 import { archerAnchorRays } from './star_hints.js';
+import { withExplanation, hintAt } from './puzzle_explanation.js';
 import { resolveRemoteOptions } from './remote-options.js';
 import { pickDaily, todayLocal, readRecord, saveRecord, lazyStreak, solveToday } from './daily.js';
 import * as sound from './sound.js';
@@ -391,7 +392,7 @@ function handleSquare(point) {
 
 function commitMove(move) {
   if (app.online) {
-    net.sendMove(app.online.code, app.online.color, move)
+    net.sendMove(app.online.code, app.online.token, move)
       .then((data) => applyRemote(data, true))
       .catch(() => toast(t('online.moveRejected'), 'error'));
     return;
@@ -1065,8 +1066,8 @@ function hint() {
     // 星轨几何层由 render() 的 `&& !app.puzzle` 守卫统一屏蔽，与 scored 无关，勿改。
     if (app.puzzle.scored) return;
     app.puzzle.hints = (app.puzzle.hints || 0) + 1; // 章节闯关：文字提示计入扣分
-    const list = app.puzzle.data.hints || [];
-    const text = list[Math.min(app.puzzle.step, list.length - 1)] || app.puzzle.data.desc;
+    // hints 在开题时已追加解析作为最后一条；这里只揭示，不额外增加提醒次数。
+    const text = hintAt(app.puzzle.data.hints, app.puzzle.step, app.puzzle.data.desc);
     toast(t('puzzle.hint', { hint: text }));
     return;
   }
@@ -1111,7 +1112,7 @@ function hint() {
 function resign() {
   if (!app.game || isOver(app.game.state)) return;
   if (app.online) {
-    net.sendResign(app.online.code, app.online.color)
+    net.sendResign(app.online.code, app.online.token)
       .then((data) => applyRemote(data, true))
       .catch(() => { /* 忽略 */ });
     return;
@@ -1410,7 +1411,7 @@ function openOnlineDialog() {
 async function createOnlineRoom() {
   try {
     const data = await net.createRoom(app.prefs.profileId);
-    enterOnline(data, 'red');
+    enterOnline(data, data.color || 'red');
   } catch {
     toast(t('online.failed'), 'error');
   }
@@ -1425,14 +1426,16 @@ async function joinOnlineRoom() {
   }
   try {
     const data = await net.joinRoom(code);
-    enterOnline(data, 'black');
+    enterOnline(data, data.color || 'black');
   } catch (error) {
     toast(error.status === 409 ? t('online.full') : t('online.notFound'), 'warn');
   }
 }
 
 function enterOnline(data, color) {
-  app.online = { code: data.code, color, since: data.ply, resultShown: false };
+  const token = data.seatToken || '';
+  if (!token) throw new Error('missing seat token');
+  app.online = { code: data.code, color, token, since: data.ply, resultShown: false };
   app.mode = 'online';
   app.humanColor = color;
   app.flipped = color === 'black';
@@ -1462,12 +1465,12 @@ function startPolling() {
     const session = app.online;
     if (!session || session.stopped) return;
     try {
-      const data = await net.fetchState(session.code, session.since);
+      const data = await net.fetchState(session.code, session.since, session.token);
       if (!app.online || app.online !== session) return;
       applyRemote(data);
       if (data.finished) return;
     } catch (error) {
-      if (error.status === 404 || error.status === 410) {
+      if (error.status === 401 || error.status === 403 || error.status === 404 || error.status === 410) {
         toast(t('online.roomClosed'), 'error');
         leaveOnline(false);
         return;
@@ -1998,7 +2001,11 @@ function startPuzzle(data, { scored = false, streak = false } = {}) {
   resetAnalysis();
   // scored=true：计分态（每日/连对），屏蔽文字提示、不计星；
   // scored=false：章节闯关，文字提示可用且计入星级。
-  app.puzzle = { data, step: 0, scored, streak, misses: 0, hints: 0, consecutiveMisses: 0 };
+  // 解析跟在原有 hints 之后：扣分仍按 app.puzzle.hints 计，与追加条数无关。
+  app.puzzle = {
+    data: { ...data, hints: withExplanation(data.hints, data.id) },
+    step: 0, scored, streak, misses: 0, hints: 0, consecutiveMisses: 0,
+  };
   app.humanColor = data.turn || game.state.turn;
   app.flipped = app.humanColor === 'black';
   app.anim = null;

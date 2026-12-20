@@ -57,6 +57,10 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 LOGGER = logging.getLogger(__name__)
 
 ENV_VAR = "XH_RATE_LIMIT_PER_MINUTE"
+ENV_VAR_PUZZLE = "XH_PUZZLE_RATE_LIMIT_PER_MINUTE"
+# 题库接口是重读取（解析 JSON + 重放解法），默认给一个宽松的只读闸门；
+# 主限流仍然只压写操作，`/api/health` 等幂等探活保持永不限流。
+DEFAULT_PUZZLE_LIMIT = 120
 
 #: 窗口长度。命名成"每分钟"是配置口径，实现是滑动窗口（见 `hit`）。
 WINDOW_SECONDS = 60.0
@@ -90,6 +94,29 @@ def configured_limit() -> int:
         _warn_once(raw, "为负数，按 0（关闭）处理")
         return 0
     return value
+
+
+def configured_puzzle_limit() -> int:
+    raw = os.getenv(ENV_VAR_PUZZLE)
+    if raw is None or not raw.strip():
+        return DEFAULT_PUZZLE_LIMIT
+    try:
+        value = int(raw.strip())
+    except ValueError:
+        _warn_once_puzzle(raw, "不是整数，题库只读限流使用默认值")
+        return DEFAULT_PUZZLE_LIMIT
+    if value < 0:
+        _warn_once_puzzle(raw, "为负数，按 0（关闭）处理")
+        return 0
+    return value
+
+
+def _warn_once_puzzle(raw: str, reason: str) -> None:
+    tag = f"{ENV_VAR_PUZZLE}:{raw}"
+    if tag in _WARNED_RAW:
+        return
+    _WARNED_RAW.add(tag)
+    LOGGER.warning("%s=%r %s", ENV_VAR_PUZZLE, raw, reason)
 
 
 def _warn_once(raw: str, reason: str) -> None:
@@ -151,6 +178,10 @@ class SlidingWindowLimiter:
 
 #: 进程级单例。中间件持有它，测试可以直接 `reset()` 而不必重建 app。
 LIMITER = SlidingWindowLimiter()
+
+#: 题库只读接口（/api/puzzles*、/api/daily）的独立计数器；键带 "puzzles:" 前缀，
+#: 不与写操作主限流共用命名空间，避免用户读题把写操作额度耗掉或反之。
+PUZZLE_LIMITER = SlidingWindowLimiter()
 
 
 def client_key(scope: Scope) -> str:
