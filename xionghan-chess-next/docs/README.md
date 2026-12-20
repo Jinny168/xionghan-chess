@@ -1,7 +1,7 @@
 # 文档索引
 
 > 索引本身不是权威内容，只负责指路。**archive 组为历史快照，只读不改，不代表当前实现。**
-> 最后核对日期：2026-12-20，对应基线 HEAD `b5a1227`（本轮 2.3.0 修订见 [CHANGELOG_2.3.0.md](CHANGELOG_2.3.0.md)）。
+> 最后核对日期：2026-12-20，对应基线 HEAD `387b794`（v2.3.0；本轮代码质量审计见 [AUDIT_CODE_QUALITY_2.3.0_2026-12-20.md](AUDIT_CODE_QUALITY_2.3.0_2026-12-20.md)）。
 
 ## current · 维护中（可更新）
 
@@ -14,9 +14,11 @@
 | [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) | 对标基准与改进计划（S1–S5 路线图载体） | ✅ 维护中 |
 | [PUZZLE_LIBRARY.md](PUZZLE_LIBRARY.md) | 题库清单（自动生成，勿手改） | ✅ 维护中 |
 | [AUDIT_1.7.5_full.md](AUDIT_1.7.5_full.md) | v1.7.5 全面审计（含 S1–S5 执行记录） | 参考 |
-| [AUDIT_2.2.2_2026-12-20.md](AUDIT_2.2.2_2026-12-20.md) | v2.2.2 全面审计（2026-12-20，最近一次） | 参考 |
+| [AUDIT_2.2.2_2026-12-20.md](AUDIT_2.2.2_2026-12-20.md) | v2.2.2 全面审计（2026-12-20，历史） | 参考 |
+| [AUDIT_CODE_QUALITY_2.3.0_2026-12-20.md](AUDIT_CODE_QUALITY_2.3.0_2026-12-20.md) | v2.3.0 代码质量深度审计（2026-12-20，最新） | 参考 |
 | [ITERATION_PLAN_2026-12-20.md](ITERATION_PLAN_2026-12-20.md) | 2026-12-20 审计轮迭代升级计划（2.2.3） | 参考 |
 | [ITERATION_PLAN_FRONTEND_BACKEND_2026-12-20.md](ITERATION_PLAN_FRONTEND_BACKEND_2026-12-20.md) | 2026-12-20 前后端审计与迭代升级计划（2.3.0） | ✅ 当前 |
+| [ITERATION_PLAN_CODE_QUALITY_2026-12-20.md](ITERATION_PLAN_CODE_QUALITY_2026-12-20.md) | 2026-12-20 代码质量审计计划与整改路线（待执行） | 参考 |
 | [RETRO_S4_2026-11-11.md](RETRO_S4_2026-11-11.md) | S4 复盘：五条可复用教训、引用清单、遗留项 | ✅ 维护中 |
 
 ## rules · 规则与棋型
