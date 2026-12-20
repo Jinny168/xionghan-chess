@@ -36,7 +36,8 @@ function chapterPuzzles(puzzles, chapter) {
 /**
  * 章节解锁：首章默认开；第 N 章 = 第 N-1 章全部题都解出过（stars>=1）。
  * 「用过提示 / 错过也算解出」——所以判据是 stars>=1 而非 ===3。星级不做门槛。
- * 空章节视为已满足（避免题库缺章时把后续章节永久锁死）。
+ * 严格链式：前一章没解锁后面一律锁死，不许跳级；空章不算「全部解出」
+ * （那是题库数据缺陷，不能静默放行；真实五章都有题）——与 core/training_progress.py 同口径。
  */
 export function unlockedChapters(stars, puzzles, chapters = CHAPTER_ORDER) {
   const solved = stars || {};

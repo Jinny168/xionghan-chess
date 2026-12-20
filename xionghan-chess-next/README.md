@@ -136,7 +136,7 @@ xionghan-chess-next/
 └── docs/              # 规则、部署、架构与版本文档
 ```
 
-棋盘尺寸、棋子数量与名称、初始布局、各行为开关的默认值等差异，统一由 `core/profiles.py` 里的 `RuleProfile` 描述。四套内置模式（`desktop_complete` / `desktop_classic` / `web` / `traditional`）全部调用同一份 Python 核心规则。
+棋盘尺寸、棋子数量与名称、初始布局、各行为开关的默认值等差异，统一由 `core/profiles.py` 里的 `RuleProfile` 描述。五套内置模式（`desktop_complete` 完整 / `desktop_classic` 经典 / `web` 精简 / `desktop_light` 轻量 / `traditional` 传统）全部调用同一份 Python 核心规则。
 
 ## 四、规则要点
 
@@ -170,7 +170,7 @@ xionghan-chess-next/
 - Linux 服务器部署：[docs/LINUX_DEPLOY.md](docs/LINUX_DEPLOY.md)、运行与部署（桌面/网页/Docker）：[docs/release/RUN.md](docs/release/RUN.md)
 - 玩家帮助与 FAQ：[HELP.md](src/xionghan_chess/desktop/resources/docs/HELP.md)（**仓库内唯一一份**：桌面端运行期加载并随包分发，`docs/HELP.md` 旧副本已删除）
 - 项目愿景：[ABOUT.md](src/xionghan_chess/desktop/resources/docs/ABOUT.md)（**仓库内唯一一份**：桌面端运行期加载并随包分发的权威副本，`docs/ABOUT.md` 旧副本已删除）
-- 变更记录：[docs/CHANGELOG_1.8.2.md](docs/CHANGELOG_1.8.2.md)（最近一份；2.0.0 的 changelog 尚缺）；历史版本的变更记录与交付说明见 [docs/archive/](docs/archive/)
+- 变更记录：[docs/CHANGELOG_2.2.3.md](docs/CHANGELOG_2.2.3.md)（最近一份）；历史版本的变更记录与交付说明见 [docs/archive/](docs/archive/) 与 [docs/README.md](docs/README.md) 的 release 索引
 - 排障：[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
 
 ## 许可证

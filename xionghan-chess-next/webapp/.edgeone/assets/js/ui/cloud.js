@@ -18,14 +18,27 @@ export function cloudConfigured() {
 function loadSdk() {
   if (window.WorkBuddyCloud) return Promise.resolve(window.WorkBuddyCloud);
   if (!sdkPromise) {
-    sdkPromise = new Promise((resolve, reject) => {
+    const attempt = new Promise((resolve, reject) => {
       const script = document.createElement('script');
+      const fail = (message) => {
+        // 失败不缓存：恢复网络后用户再点一次应当重新拉取 SDK，而不是永远拿到同一个
+        // rejected promise（原实现 `sdkPromise` 一旦失败就锁死到整页刷新）。
+        script.remove?.();
+        reject(new Error(message));
+      };
       script.src = SDK_SRC;
       script.async = true;
-      script.onload = () => (window.WorkBuddyCloud ? resolve(window.WorkBuddyCloud) : reject(new Error('sdk-missing')));
-      script.onerror = () => reject(new Error('sdk-load-failed'));
+      script.onload = () => (window.WorkBuddyCloud ? resolve(window.WorkBuddyCloud) : fail('sdk-missing'));
+      script.onerror = () => fail('sdk-load-failed');
       document.head.append(script);
     });
+    // 用外层 catch 复位：即使 script.onerror 在 append 里同步触发（测试替身会这样），
+    // 复位也发生在 `sdkPromise = wrapped` 赋值之后，不会出现「复位被随后赋值覆盖」。
+    const wrapped = attempt.catch((error) => {
+      if (sdkPromise === wrapped) sdkPromise = null;
+      throw error;
+    });
+    sdkPromise = wrapped;
   }
   return sdkPromise;
 }

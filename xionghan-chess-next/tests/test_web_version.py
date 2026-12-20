@@ -6,12 +6,14 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
 from fastapi.testclient import TestClient
 
 from xionghan_chess import __version__
+from xionghan_chess.i18n import t
 from xionghan_chess.service.app import app
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -31,6 +33,20 @@ def test_about_dialog_is_filled_from_the_api() -> None:
     js = (ROOT / "web/js/app.js").read_text(encoding="utf-8")
     assert "loadAppVersion" in js, "没人去取版本号，占位符会一直显示「版本 —」"
     assert "/api/version" in js
+
+
+def test_locale_about_docs_use_version_placeholder() -> None:
+    """桌面英文「关于」走语言包 docs.about —— 版本号必须用 `{version}` 占位。
+
+    中文路径读 ABOUT.md 并替换 `{{VERSION}}`，英文路径曾经直接显示语言包里写死的
+    Version 1.7.0（AUDIT_2.2.2_2026-12-20 A-01）。这里同时钉住占位符与注入结果。
+    """
+    for name, prefix in (("zh-CN", "版本"), ("en", "Version")):
+        data = json.loads((ROOT / "locales" / f"{name}.json").read_text(encoding="utf-8"))
+        about = data["docs"]["about"]
+        assert "{version}" in about, f"{name} 的 docs.about 缺少 {{version}} 占位"
+        assert not re.search(rf"{prefix}\s*\d+\.\d+\.\d+", about), f"{name} 的 docs.about 又写死了版本号"
+        assert f"{prefix} {__version__}" in t("docs.about", name, version=__version__)
 
 
 def test_cache_busters_follow_the_version() -> None:

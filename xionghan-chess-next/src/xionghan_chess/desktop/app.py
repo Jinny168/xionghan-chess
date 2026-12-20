@@ -207,12 +207,11 @@ class MainWindow(QMainWindow):
         # P0-2 常规对局提示：请求号（丢弃过期结果）+ 发请求时的棋谱长度（判局面是否变了）
         self._hint_request_id = 0
         self._hint_plies: int | None = None
-        # 在飞的 HintWorker 强引用（见 `show_move_hint`：不保住它，回调会静默丢失）
-        # TODO(G2c 未决)：这是**单槽**，连发两次提示时旧引用被顶掉（旧 worker 的回调
-        # 靠 request_id 守卫兜住不画错局面，但保活本身会丢）。为何能丢见
-        # `_discard_http_worker` 的说明 —— HttpWorker 纯 functor 单连接必失效，
-        # HintWorker 同型却在真事件循环里能到达，机制未收敛。本轮不动。
-        self._hint_worker: HintWorker | None = None
+        # 在飞的 HintWorker 强引用集合（见 `show_move_hint`：不保住它，回调会静默丢失）。
+        # 原为单槽 `_hint_worker`，连发两次提示时旧 worker 被顶掉 —— 回调是否到达全看 Qt
+        # 心情（`_discard_http_worker` 有实测说明）。现与 `_pending_http` 同构：集合保活，
+        # 落地后由 `_discard_hint_worker` 摘除（清理槽必须连在用户回调之后）。
+        self._hint_workers: set[HintWorker] = set()
         # G2c：在飞的 HTTP worker。**保活到回调落地**，落地即摘除（set 用 `discard`，
         # 幂等且不抛 ValueError）。见 `_request_json_async` / `_discard_http_worker`。
         self._pending_http: set[HttpWorker] = set()
@@ -710,14 +709,13 @@ class MainWindow(QMainWindow):
         worker.signals.failed.connect(
             lambda detail: self.notify(dlf("提示算不出来：{detail}", detail=detail), "error", 6000)
         )
-        # 留一个强引用（**防御性**，不是已证实的故障修复）：PySide6 里 functor 连接
-        # （lambda / 闭包 / 普通函数）的投递路径在 sender 的 Python 包装被释放后可能**静默失效**
-        # —— 不报错、不回调。实测矩阵：保 worker 或保 `signals` → 回调到达；只保 callable 或
-        # 只保 SignalInstance → 不到达；换成 QObject 的 bound method 接收者则不受影响。
-        # 本处真事件循环下不保也能到达（见 docs 注释与 G2b 报告），但代价为零，显式保命。
-        # `_request_json_async` 的同型风险（回调全是闭包/lambda）已由那边的 `_pending_http`
-        # 保活解决 —— 闭包连接在 worker 的 Python 包装释放后会失效，所以必须有人持有 worker。
-        self._hint_worker = worker
+        # 留一个强引用：PySide6 里 functor 连接（lambda / 闭包 / 普通函数）的投递路径
+        # 在 sender 的 Python 包装被释放后可能**静默失效** —— 不报错、不回调。
+        # 与 `_pending_http` 同构：先登记再启动，集合保活到回调落地；清理槽**最后连**
+        # （它一跑就释放最后一个强引用，排在它后面的用户回调会掉，见 `_discard_http_worker`）。
+        self._hint_workers.add(worker)
+        worker.signals.finished.connect(self._discard_hint_worker)
+        worker.signals.failed.connect(self._discard_hint_worker)
         self.pool.start(worker)
 
     def _apply_move_hint(self, request_id: int, plies: int, move: Move | None) -> None:
@@ -730,8 +728,6 @@ class MainWindow(QMainWindow):
         """
         if request_id != self._hint_request_id:
             return
-        # 结果已落地：放开 worker 的强引用（下一条请求会重新持有）。
-        self._hint_worker = None
         if not self.game or self.game.state.finished or len(self.game.state.history) != plies:
             return
         if move is None:
@@ -750,6 +746,23 @@ class MainWindow(QMainWindow):
         self._hint_plies = plies
         self.board.update()
         self.notify(dlf("提示：{move}", move=text), "info", 6000)
+
+    def _discard_hint_worker(self, *_payload: object) -> None:
+        """提示 worker 落地后从保活集合摘除（与 `_discard_http_worker` 同款约束）。
+
+        必须是 bound method（连接挂在窗口这个 receiver 上）；自己绝不抛异常；
+        **必须连在用户回调之后** —— 摘除即释放最后一个强引用，排在后面的槽会掉。
+        `finished` 的载荷是 `Move | None`，`failed` 的载荷是错误文本，这里都用不上，
+        只靠 `self.sender()` 认领。
+        """
+        try:
+            sender = self.sender()
+            for worker in self._hint_workers:
+                if worker.signals is sender:
+                    self._hint_workers.discard(worker)
+                    return
+        except Exception:  # noqa: BLE001 —— 清理不许影响调用方
+            pass
 
     def _maybe_star_intro(self) -> None:
         """P0-4：首次选中「射」时，**只对这一次选中**打开星轨提示并解释一句。
@@ -1828,7 +1841,13 @@ class MainWindow(QMainWindow):
     def show_about(self) -> None:
         lang = self.config.get("language", "zh-CN")
         if lang == "en":
-            DocumentDialog(t("dialog.about_title", lang), t("docs.about", lang), self).exec()
+            # 版本号走 `{version}` 占位由运行时注入，与中文路径读 ABOUT.md 后替换 `{{VERSION}}` 对齐；
+            # 写死在语言包里曾让英文「关于」在 2.2.2 上仍显示 Version 1.7.0（见 AUDIT_2.2.2_2026-12-20 A-01）。
+            DocumentDialog(
+                t("dialog.about_title", lang),
+                t("docs.about", lang, version=__version__),
+                self,
+            ).exec()
             return
         DocumentDialog(
             t("dialog.about_title", lang),
@@ -2785,6 +2804,7 @@ class MainWindow(QMainWindow):
         self.close_network()
         # G2c：窗口要走就别再替在飞请求保活 —— 放到这里，进程退出前也不留悬挂引用。
         self._pending_http.clear()
+        self._hint_workers.clear()
         self.audio.stop()
         save_config(self.config)
         super().closeEvent(event)

@@ -1,7 +1,7 @@
 # 文档索引
 
 > 索引本身不是权威内容，只负责指路。**archive 组为历史快照，只读不改，不代表当前实现。**
-> 最后核对日期：2026-11-25，对应 HEAD `be1264a`。
+> 最后核对日期：2026-12-20，对应基线 HEAD `b5a1227`（本轮 2.2.3 修订见 [CHANGELOG_2.2.3.md](CHANGELOG_2.2.3.md)）。
 
 ## current · 维护中（可更新）
 
@@ -13,7 +13,9 @@
 | [WASM_DECISION.md](WASM_DECISION.md) | WASM 可行性结论、证据与重开条件 | ✅ 维护中 |
 | [IMPROVEMENT_PLAN.md](IMPROVEMENT_PLAN.md) | 对标基准与改进计划（S1–S5 路线图载体） | ✅ 维护中 |
 | [PUZZLE_LIBRARY.md](PUZZLE_LIBRARY.md) | 题库清单（自动生成，勿手改） | ✅ 维护中 |
-| [AUDIT_1.7.5_full.md](AUDIT_1.7.5_full.md) | v1.7.5 全面审计（最近一次，含 S1–S5 执行记录） | 参考 |
+| [AUDIT_1.7.5_full.md](AUDIT_1.7.5_full.md) | v1.7.5 全面审计（含 S1–S5 执行记录） | 参考 |
+| [AUDIT_2.2.2_2026-12-20.md](AUDIT_2.2.2_2026-12-20.md) | v2.2.2 全面审计（2026-12-20，最近一次） | 参考 |
+| [ITERATION_PLAN_2026-12-20.md](ITERATION_PLAN_2026-12-20.md) | 2026-12-20 审计轮迭代升级计划（2.2.3） | ✅ 当前 |
 | [RETRO_S4_2026-11-11.md](RETRO_S4_2026-11-11.md) | S4 复盘：五条可复用教训、引用清单、遗留项 | ✅ 维护中 |
 
 ## rules · 规则与棋型
@@ -33,8 +35,8 @@
 | [ANDROID.md](ANDROID.md) | Android 客户端 | ✅ 权威 |
 | [WEBSOCKET_PROTOCOL.md](WEBSOCKET_PROTOCOL.md) | WebSocket 协议契约（现行，随服务端实现更新） | ✅ 权威 |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 常见问题 | ✅ 权威 |
-| [CHANGELOG_2.2.2.md](CHANGELOG_2.2.2.md) | 最近一份更新日志（当前 `__version__` = 2.2.2） | ✅ 当前 |
-| [CHANGELOG_2.2.1.md](CHANGELOG_2.2.1.md) | 上一版更新日志（2.2.1） | 参考 |
+| [CHANGELOG_2.2.3.md](CHANGELOG_2.2.3.md) | 最近一份更新日志（当前 `__version__` = 2.2.3） | ✅ 当前 |
+| [CHANGELOG_2.2.2.md](CHANGELOG_2.2.2.md) | 上一版更新日志（2.2.2） | 参考 |
 | [CHANGELOG_2.2.0.md](CHANGELOG_2.2.0.md) | 历史更新日志（2.2.0） | 参考 |
 | [CHANGELOG_2.1.1.md](CHANGELOG_2.1.1.md) | 历史更新日志（2.1.1，批 I） | 参考 |
 | [CHANGELOG_2.1.0.md](CHANGELOG_2.1.0.md) | 历史更新日志（2.1.0，批次 A–E） | 参考 |
@@ -62,6 +64,26 @@
 | [materials/XHS_POST.md](materials/XHS_POST.md) | 小红书发布文案（1024 参赛作品） | 对外材料 |
 
 > 注：`materials/HY4_SUBMISSION_KIT.md` / `materials/HY4_CONVERSATION_RECORD.md` 及其引用的 `contest-record/`、`xhs/` 素材**尚未纳入版本控制**；本索引只索引已入库文件，避免新克隆出现死链。入库后再补。
+
+## process · 2026-11 迭代过程文档（参考）
+
+| 文件 | 用途 | 是否权威 |
+|---|---|---|
+| [ARCH_DECISIONS_2026-11-23.md](ARCH_DECISIONS_2026-11-23.md) | 架构裁定 2026-11-23（三项技术欠账，决策时刻快照） | 参考 |
+| [ARCH_GAP_2026-11-25.md](ARCH_GAP_2026-11-25.md) | 技术完成度评估与下一轮工程候选（2026-11-25） | 参考 |
+| [D_FINAL_VERIFICATION.md](D_FINAL_VERIFICATION.md) | D 批次终验结果整理稿（2026-11-19） | 参考 |
+| [GATE_RESULT_2026-11-23.md](GATE_RESULT_2026-11-23.md) | 全量门禁结果誊录（2026-11-23） | 参考 |
+| [HIGH_CONTRAST_PIECES.md](HIGH_CONTRAST_PIECES.md) | 高对比棋子组（E1）开关与配色说明 | 参考 |
+| [IMPLEMENTATION_OVERRIDE_2026-11-23.md](IMPLEMENTATION_OVERRIDE_2026-11-23.md) | 实施落点更正（主理人裁定） | 参考 |
+| [ITERATION_PLAN_2026-11-25.md](ITERATION_PLAN_2026-11-25.md) | 2026-11-25 升级迭代计划（2.2.2 已完成项） | 参考 |
+| [ITERATION_PLAN_ROUND_NEXT.md](ITERATION_PLAN_ROUND_NEXT.md) | 上一轮功能迭代计划与差距清单 | 参考 |
+| [K5_PLAYTEST_RECORD.md](K5_PLAYTEST_RECORD.md) | K5 人工试玩方案与记录模板（已废弃） | ❌ 已废弃 |
+| [PLAY_GAP_2026-11-25.md](PLAY_GAP_2026-11-25.md) | 玩法与内容维度差距评估（2026-11-25） | 参考 |
+| [PRODUCT_DECISIONS_2026-11-23.md](PRODUCT_DECISIONS_2026-11-23.md) | 产品口径裁决建议（未实施） | 参考 |
+| [PUZZLE_EXPLANATIONS_2026-11-25.md](PUZZLE_EXPLANATIONS_2026-11-25.md) | 35 道真题内容解析 | 参考 |
+| [SANDBOX_ISOLATION_SPEC_2026-11-25.md](SANDBOX_ISOLATION_SPEC_2026-11-25.md) | 沙盘构造隔离规格 | 参考 |
+| [UX_GAP_2026-11-25.md](UX_GAP_2026-11-25.md) | v2.2.2 交互体验与视觉完成度评估（2026-11-25） | 参考 |
+| [visual_manual_check_record.md](visual_manual_check_record.md) | 人工目检执行记录 M-1…M-7（已废弃） | ❌ 已废弃 |
 
 ## archive · 历史快照（已归档，只读不改）
 
