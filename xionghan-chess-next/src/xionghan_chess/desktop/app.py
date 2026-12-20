@@ -52,6 +52,7 @@ CHAT_HISTORY_LIMIT = 200
 SPECTATE_SPEED_MS = (1200, 600, 250)
 from xionghan_chess.core.game import Game, GameError
 from xionghan_chess.core.model import Color, GameState, Move, PieceType, Position, is_big_capture
+from xionghan_chess.core.preferences import sanitize_preferences
 from xionghan_chess.core.profiles import RULE_VERSION, action_visible
 from xionghan_chess.core.storage import game_document, game_from_document
 from xionghan_chess.core.taunts import select_taunt, swing_scene, taunt_allowed, taunts
@@ -1961,8 +1962,10 @@ class MainWindow(QMainWindow):
                 self.config["account_token"] = data["token"]
                 self.config["account_display_name"] = data["account"]["displayName"]
                 self.config["account_avatar_url"] = data["account"].get("avatarUrl", "")
-                for cloud_key, value in data.get("preferences", {}).items():
-                    local_key = cloud_to_desktop.get(cloud_key, cloud_key)
+                # 审计 Q-07：云端偏好只按白名单+类型校验后的映射写入，绝不把
+                # 未映射键（尤其 `rule_options`）原样并进本地配置。
+                for cloud_key, value in sanitize_preferences(data.get("preferences", {}), strict=False).items():
+                    local_key = cloud_to_desktop.get(cloud_key)
                     if local_key in self.config:
                         self.config[local_key] = value
                 save_config(self.config)

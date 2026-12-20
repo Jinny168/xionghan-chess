@@ -3,6 +3,8 @@
 > 审计基线：`master` @ `387b794`（`feat: 2.3.0 前后端缓存与 HTTP 基础防护升级`，`__version__ = 2.3.0`，`RULE_VERSION = 3`；审计开始前工作树干净）。
 > 审计性质：**只读审计**。本轮只新增本报告、配套计划 [ITERATION_PLAN_CODE_QUALITY_2026-12-20.md](ITERATION_PLAN_CODE_QUALITY_2026-12-20.md) 并更新 [docs/README.md](README.md) 索引；未修改业务代码、规则语义、AI 参数、题库与美术资产。
 > 结论口径：**无 P0；3 项 P1、7 项 P2、4 项 P3**。核心规则引擎与既有主门禁仍稳固，主要风险集中在**外围入口**（旧 Web、Node 联机服务、房间重开、导入/云同步/桌面配置、Android WebView）与**跨端测试/文档债**。
+>
+> **整改回填（2026-12-20，v2.4.0）**：B0/B1/B2 已落地，详见 [CHANGELOG_2.4.0.md](CHANGELOG_2.4.0.md)；下方“七、追踪矩阵”状态列已更新为整改结果。审计原文的证据、行号与建议保留为当时快照，不回改。
 
 ## 一、历史审计回顾与重复问题模式
 
@@ -216,20 +218,20 @@
 
 | ID | 级别 | 核心证据（文件:行） | 本轮验证方式 | 整改批次 | 状态 |
 |---|---|---|---|---|---|
-| Q-01 | P1 | `web/js/app.js:80,112,205,326,329,333-334`；`service/app.py:56,765-774` | 源码审读 + 调用链复核 | B0 | 待整改 |
-| Q-02 | P1 | `online/server.mjs:47,68-80,99,150-217,251` | 源码逐行审读 + 测试检索 | B0 | 待整改 |
-| Q-03 | P1 | `service/rooms.py:541-549,557-564`；`service/app.py:283-308` | 临时 Python 复现坏 options 异常 | B0 | 待整改 |
-| Q-04 | P2 | `core/storage.py:147-204` | 临时 Python 构造缺王/重格文档复现 | B1 | 待整改 |
-| Q-05 | P2 | `service/app.py:188-191,205-217`；`service/accounts.py:93-98,146-153,181-207` | 模型/存储源码审读 | B1 | 待整改 |
-| Q-06 | P2 | `service/app.py:726-760`；`core/puzzles.py:137-176`；`service/ratelimit.py:68-69` | 本机计时探针（56–86 ms/次） | B1 | 待整改 |
-| Q-07 | P2 | `desktop/app.py:1944-1968`；`desktop/config.py:354-368`；`core/profiles.py:116-132` | 源码审读 + 坏 options 复现 | B1 | 待整改 |
-| Q-08 | P2 | `desktop/config.py:407-408`；`desktop/storage.py:25,113,119`；`desktop/puzzle_store.py:120` | 源码审读 | B1 | 待整改 |
-| Q-09 | P2 | `android/AndroidManifest.xml:3`；`android/MainActivity.cs:18,47-48,55,372-391` | 源码审读 | B1 | 待整改 |
-| Q-10 | P2 | `tests/test_webapp_online_options.py:1-66`；全仓测试统计 | 测试源码审读 + 运行方式核对 | B1 | 待整改 |
-| Q-11 | P3 | `core/benchmark.py:302`；`desktop/ui/dialogs.py:145`；`desktop/app.py:253,927,1920`；`core/ai.py:518`；`web/js/app.js` | AST 扫描 + JS 行宽统计 | B2 | 待整改 |
-| Q-12 | P3 | `core/daily.py:125`；`desktop/ui/piece_assets.py:105,226` | 全词引用扫描（src/tests/scripts） | B2 | 待整改 |
-| Q-13 | P3 | 版本源多处；`git log` 版本修复记录 | `git grep 2.3.0` + 提交历史 | B2 | 待整改 |
-| Q-14 | P3 | `requirements.txt:1`；`webapp/README.md:60`；`docs/KNOWN_ISSUES.md:3,72-76,98` | 文件原文核对 | B2 | 待整改 |
+| Q-01 | P1 | `web/js/app.js:80,112,205,326,329,333-334`；`service/app.py:56,765-774` | 源码审读 + 调用链复核 | B0 | 已整改（`esc()`+HttpOnly Cookie；DOM 探针） |
+| Q-02 | P1 | `online/server.mjs:47,68-80,99,150-217,251` | 源码逐行审读 + 测试检索 | B0 | 已整改（seatToken/限流/CORS/Node 集成测试） |
+| Q-03 | P1 | `service/rooms.py:541-549,557-564`；`service/app.py:283-308` | 临时 Python 复现坏 options 异常 | B0 | 已整改（`validate_rule_options` 前置校验+回归） |
+| Q-04 | P2 | `core/storage.py:147-204` | 临时 Python 构造缺王/重格文档复现 | B1 | 已整改（结构与上限校验） |
+| Q-05 | P2 | `service/app.py:188-191,205-217`；`service/accounts.py:93-98,146-153,181-207` | 模型/存储源码审读 | B1 | 已整改（字段上限+共享偏好白名单） |
+| Q-06 | P2 | `service/app.py:726-760`；`core/puzzles.py:137-176`；`service/ratelimit.py:68-69` | 本机计时探针（56–86 ms/次） | B1 | 已整改（缓存/预加载/`to_thread`/独立限流） |
+| Q-07 | P2 | `desktop/app.py:1944-1968`；`desktop/config.py:354-368`；`core/profiles.py:116-132` | 源码审读 + 坏 options 复现 | B1 | 已整改（云偏好白名单+配置收敛） |
+| Q-08 | P2 | `desktop/config.py:407-408`；`desktop/storage.py:25,113,119`；`desktop/puzzle_store.py:120` | 源码审读 | B1 | 已整改（原子写盘+`.bak` 恢复） |
+| Q-09 | P2 | `android/AndroidManifest.xml:3`；`android/MainActivity.cs:18,47-48,55,372-391` | 源码审读 | B1 | 已整改（WebView 加固；C# 未编译，静态守卫） |
+| Q-10 | P2 | `tests/test_webapp_online_options.py:1-66`；全仓测试统计 | 测试源码审读 + 运行方式核对 | B1 | 已整改（Node/旧 Web DOM/`net.js` 运行时探针） |
+| Q-11 | P3 | `core/benchmark.py:302`；`desktop/ui/dialogs.py:145`；`desktop/app.py:253,927,1920`；`core/ai.py:518`；`web/js/app.js` | AST 扫描 + JS 行宽统计 | B2 | 部分整改（`benchmark_match` 已拆；其余列后续专项） |
+| Q-12 | P3 | `core/daily.py:125`；`desktop/ui/piece_assets.py:105,226` | 全词引用扫描（src/tests/scripts） | B2 | 已整改（孤儿 helper 已删） |
+| Q-13 | P3 | 版本源多处；`git log` 版本修复记录 | `git grep 2.3.0` + 提交历史 | B2 | 已整改（`scripts/sync_version.py`） |
+| Q-14 | P3 | `requirements.txt:1`；`webapp/README.md:60`；`docs/KNOWN_ISSUES.md:3,72-76,98` | 文件原文核对 | B2 | 已整改（元数据/README/归档收口） |
 
 ## 八、本轮复核与限制
 
@@ -237,3 +239,10 @@
 - `online/server.mjs` 因 `online/core` 与 `online/public` 是构建派生目录、当前工作树不保留，未直接拉起服务；其发现均给出具体行号，按 Q-02/Q-10 的整改要求补真实运行测试后再做行为验收。
 - 旧 Web 令牌暴露与 XSS 未在真实浏览器执行 PoC（避免触发真实账号会话）；调用链与可控输入已逐点核对，修复时须以 DOM 探针测试固化。
 - 历史已登记边界（K4 不可认证、K3-a 未达标、K5 未测、WASM 决策、S4 重标定成本）不在本轮重复计为新缺陷。
+
+### 整改后复核（2026-12-20 · v2.4.0）
+
+- 主门禁：`pytest tests/ -m "not slow"` → **1857 passed / 22 skipped / 15 deselected**（较审计基线 +29 条新增回归/运行时测试）。
+- 静态门禁：`ruff check .` 全绿；`mypy`（core+service strict，28 source files）零错误；`check_undefined_names.py` / `check_annotations.py`（98.3%）/ `compileall` / `node --check` 通过；`scripts/sync_version.py --check` 报告 2.4.0 派生物一致。
+- 产物链：S1–S6 按序重建并校验通过（`gen_web_profiles` → `build_webapp_bundle` → `gen_rule_fixtures` → `verify-rules` / `--selftest` / `verify-movegen` / `verify-position-key` / `verify-bundle`）；`desktop_smoke.py`（offscreen）`DESKTOP_SMOKE_OK`。
+- 限制：Android C#/APK 构建未在本机执行（仅静态源码/清单/网络配置守卫）；`Q-11` 其余热点与旧 Web 单行格式治理仍为后续专项。

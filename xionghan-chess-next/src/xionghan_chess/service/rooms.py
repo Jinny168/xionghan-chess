@@ -14,7 +14,7 @@ from fastapi import WebSocket
 from xionghan_chess.core.ai import ChessAI, Difficulty, as_public_difficulty, should_accept_draw
 from xionghan_chess.core.game import DEFAULT_INITIAL_MINUTES, Game, GameError
 from xionghan_chess.core.model import Color, Move, PieceType, Position
-from xionghan_chess.core.profiles import RULE_VERSION, get_profile
+from xionghan_chess.core.profiles import RULE_VERSION, get_profile, validate_rule_options
 from xionghan_chess.core.protocol import Envelope, MessageType
 from xionghan_chess.core.taunts import TauntScene, select_taunt, swing_scene, taunt_allowed
 from xionghan_chess.i18n import normalize_language, t
@@ -538,14 +538,20 @@ class RoomManager:
         room.game.resurrect_pawn(color, Position(int(envelope.payload["row"]), int(envelope.payload["col"])))
         room.revision += 1
 
+    @staticmethod
+    def _restart_options(envelope: Envelope) -> dict[str, object]:
+        """从重开消息里取并严格校验规则选项；非法时在改任何房间状态前就抛错。"""
+        raw = envelope.payload.get("options")
+        return validate_rule_options(raw if raw is not None else {})
+
     def _apply_restart(self, room: Room, seat: PlayerSeat, envelope: Envelope) -> None:
         if room.mode == "online":
             room.game.offer_restart(seat.color)
         else:
             profile_id = room.game.profile.id
-            room.game = Game(
-                profile_id, envelope.payload.get("options"), room.initial_minutes, room.language, room.game.setup
-            )
+            options = self._restart_options(envelope)
+            # 校验通过后才替换 Game；非法输入保持旧对局不动。
+            room.game = Game(profile_id, options, room.initial_minutes, room.language, room.game.setup)
         room.revision += 1
 
     def _apply_restart_request(self, room: Room, seat: PlayerSeat, envelope: Envelope) -> None:
@@ -555,12 +561,14 @@ class RoomManager:
         room.revision += 1
 
     def _apply_restart_response(self, room: Room, seat: PlayerSeat, envelope: Envelope) -> None:
-        accepted = room.game.respond_restart(seat.color, bool(envelope.payload.get("accept")))
+        accept = bool(envelope.payload.get("accept"))
+        # 先校验选项，再调用 respond_restart 消费 pending 状态：
+        # 否则坏 options 会让 pending 被清掉但新 Game 创建失败，房间半更新。
+        options = self._restart_options(envelope) if accept else {}
+        accepted = room.game.respond_restart(seat.color, accept)
         if accepted:
             profile_id = room.game.profile.id
-            room.game = Game(
-                profile_id, envelope.payload.get("options"), room.initial_minutes, room.language, room.game.setup
-            )
+            room.game = Game(profile_id, options, room.initial_minutes, room.language, room.game.setup)
         room.revision += 1
 
     def _apply_pause(self, room: Room, seat: PlayerSeat, envelope: Envelope) -> None:

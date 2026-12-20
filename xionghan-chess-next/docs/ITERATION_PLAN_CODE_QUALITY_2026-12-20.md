@@ -3,6 +3,8 @@
 > 基线：`master` @ `387b794`（`feat: 2.3.0 前后端缓存与 HTTP 基础防护升级`，`__version__ = 2.3.0`，`RULE_VERSION = 3`，审计开始前工作树干净）。
 > 性质：**只读审计**。除本计划、审计报告与 `docs/README.md` 索引外，不改业务代码、规则语义、AI 参数、题库与美术资产。
 > 配套报告：[AUDIT_CODE_QUALITY_2.3.0_2026-12-20.md](AUDIT_CODE_QUALITY_2.3.0_2026-12-20.md)。
+>
+> **执行状态（2026-12-20，v2.4.0）**：B0（P1 安全）、B1（P2 边界/可靠性/运行时测试）、B2（P3 质量/版本/文档）已按本计划完成并随 `docs/CHANGELOG_2.4.0.md` 发布；`Q-11` 仅拆分 `benchmark_match`，其余 UI/AI 热点与旧 Web 格式治理按 CHANGELOG 说明保留为后续专项。
 
 ## 一、目标
 

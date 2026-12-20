@@ -14,7 +14,7 @@
 * `/` 与 ``.html`` → ``no-cache``：入口 HTML 必须每次重新验证，才能及时拿到新的
   ``?v=`` 资源版本号；否则发布后用户仍加载旧脚本。
 * 带 ``v=`` 查询参数的静态资源 → ``public, max-age=31536000, immutable``：入口里的
-  ``app.css?v=2.3.0`` / ``app.js?v=2.3.0`` 已由版本号做 cache-busting，可安全长缓存。
+  ``app.css?v=2.4.0`` / ``app.js?v=2.4.0`` 已由版本号做 cache-busting，可安全长缓存。
   未带版本参数的静态文件不强行加长缓存，交给 StaticFiles 的 ETag/Last-Modified。
 
 请求体上限为什么是 8 MiB

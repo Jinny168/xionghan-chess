@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
+from dataclasses import asdict, dataclass, fields, replace
 from typing import Iterable
 
 from xionghan_chess.i18n import t
@@ -135,6 +135,39 @@ class RuleOptions:
         if piece_type is PieceType.KING:
             return True
         return bool(getattr(self, f"{piece_type.value}_appear"))
+
+
+def validate_rule_options(values: object, *, reject_unknown: bool = True) -> dict[str, object]:
+    """严格校验规则开关的类型与范围，返回只含已知键的新字典。
+
+    这是所有外部规则选项的统一边界：HTTP 建房/重开、WebSocket 房间消息、
+    棋谱导入与桌面坏配置收敛都走这一份判断，避免 ``"false"`` 这种字符串
+    被当成 truthy 或延迟到第一次走子结算才抛 TypeError。
+    """
+    if values is None:
+        return {}
+    if not isinstance(values, dict):
+        raise ValueError(f"规则开关必须是对象，收到 {type(values).__name__}")
+    schema = {item.name: item.type for item in fields(RuleOptions)}
+    cleaned: dict[str, object] = {}
+    for key, value in values.items():
+        if not isinstance(key, str) or key not in schema:
+            if reject_unknown:
+                raise ValueError(f"未知规则开关：{key}")
+            continue
+        expected = schema[key]
+        if expected is bool or expected == "bool":
+            if not isinstance(value, bool):
+                raise ValueError(f"{key} 需要布尔值，收到 {type(value).__name__}")
+        elif expected is int or expected == "int":
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise ValueError(f"{key} 需要整数，收到 {type(value).__name__}")
+            if key == "no_progress_draw_plies" and not 10 <= value <= 500:
+                raise ValueError(f"{key} 超出合理范围 10–500：{value}")
+        else:  # 现有字段只有 bool/int；新增其它类型时宁可拒绝也不要静默放行。
+            raise ValueError(f"规则开关 {key} 的类型暂不支持校验：{expected}")
+        cleaned[key] = value
+    return cleaned
 
 
 # 规则之间的**单向依赖**：值 = 该选项要成立，必须先开启的上游选项。

@@ -392,7 +392,7 @@ function handleSquare(point) {
 
 function commitMove(move) {
   if (app.online) {
-    net.sendMove(app.online.code, app.online.color, move)
+    net.sendMove(app.online.code, app.online.token, move)
       .then((data) => applyRemote(data, true))
       .catch(() => toast(t('online.moveRejected'), 'error'));
     return;
@@ -1112,7 +1112,7 @@ function hint() {
 function resign() {
   if (!app.game || isOver(app.game.state)) return;
   if (app.online) {
-    net.sendResign(app.online.code, app.online.color)
+    net.sendResign(app.online.code, app.online.token)
       .then((data) => applyRemote(data, true))
       .catch(() => { /* 忽略 */ });
     return;
@@ -1411,7 +1411,7 @@ function openOnlineDialog() {
 async function createOnlineRoom() {
   try {
     const data = await net.createRoom(app.prefs.profileId);
-    enterOnline(data, 'red');
+    enterOnline(data, data.color || 'red');
   } catch {
     toast(t('online.failed'), 'error');
   }
@@ -1426,14 +1426,16 @@ async function joinOnlineRoom() {
   }
   try {
     const data = await net.joinRoom(code);
-    enterOnline(data, 'black');
+    enterOnline(data, data.color || 'black');
   } catch (error) {
     toast(error.status === 409 ? t('online.full') : t('online.notFound'), 'warn');
   }
 }
 
 function enterOnline(data, color) {
-  app.online = { code: data.code, color, since: data.ply, resultShown: false };
+  const token = data.seatToken || '';
+  if (!token) throw new Error('missing seat token');
+  app.online = { code: data.code, color, token, since: data.ply, resultShown: false };
   app.mode = 'online';
   app.humanColor = color;
   app.flipped = color === 'black';
@@ -1463,12 +1465,12 @@ function startPolling() {
     const session = app.online;
     if (!session || session.stopped) return;
     try {
-      const data = await net.fetchState(session.code, session.since);
+      const data = await net.fetchState(session.code, session.since, session.token);
       if (!app.online || app.online !== session) return;
       applyRemote(data);
       if (data.finished) return;
     } catch (error) {
-      if (error.status === 404 || error.status === 410) {
+      if (error.status === 401 || error.status === 403 || error.status === 404 || error.status === 410) {
         toast(t('online.roomClosed'), 'error');
         leaveOnline(false);
         return;

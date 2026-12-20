@@ -62,7 +62,7 @@ def test_cache_control_matrix() -> None:
     assert cache_control_for({"type": "http", "path": "/", "query_string": b""}) == b"no-cache"
     assert cache_control_for({"type": "http", "path": "/record.html", "query_string": b""}) == b"no-cache"
     assert (
-        cache_control_for({"type": "http", "path": "/js/app.js", "query_string": b"v=2.3.0"})
+        cache_control_for({"type": "http", "path": "/js/app.js", "query_string": f"v={__version__}".encode()})
         == b"public, max-age=31536000, immutable"
     )
     assert cache_control_for({"type": "http", "path": "/js/app.js", "query_string": b"foo=1"}) is None

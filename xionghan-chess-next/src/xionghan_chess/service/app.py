@@ -15,13 +15,14 @@ from fastapi import (
     Header,
     HTTPException,
     Request,
+    Response,
     WebSocket,
     WebSocketDisconnect,
 )
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, BeforeValidator, Field, ValidationError
+from pydantic import BaseModel, BeforeValidator, Field, ValidationError, field_validator
 from starlette.middleware.gzip import GZipMiddleware
 
 from xionghan_chess import __version__
@@ -31,6 +32,7 @@ from xionghan_chess.core.analysis import ANALYSIS_PLY_CAP, analyze_game
 from xionghan_chess.core.avatars import normalize_avatar
 from xionghan_chess.core.game import DEFAULT_INITIAL_MINUTES, GameError
 from xionghan_chess.core.model import Color, PieceType, Position
+from xionghan_chess.core.preferences import sanitize_preferences
 from xionghan_chess.core.profiles import (
     NEGATED_OPTIONS,
     PROFILES,
@@ -48,7 +50,7 @@ from xionghan_chess.i18n import normalize_language
 
 from .accounts import Account, AccountError, AccountStore
 from .http_policy import MAX_REQUEST_BYTES, BodySizeLimitMiddleware, SecurityHeadersMiddleware
-from .ratelimit import LIMITER, RateLimitMiddleware
+from .ratelimit import LIMITER, PUZZLE_LIMITER, RateLimitMiddleware, client_key, configured_puzzle_limit
 from .rooms import CLIENT_RULE_VERSION_ABSENT, Room, RoomManager, RuleVersionMismatch
 
 manager = RoomManager()
@@ -92,6 +94,11 @@ async def maintenance() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     task = asyncio.create_task(maintenance())
+    # 启动时把题库预加载进内存缓存（失败不阻塞启动，首个请求会重试并记录错误）。
+    try:
+        await asyncio.to_thread(load_puzzles)
+    except Exception:
+        LOGGER.exception("puzzle preload failed")
     yield
     task.cancel()
     with suppress(asyncio.CancelledError):
@@ -185,15 +192,25 @@ class ImportGameRequest(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+MAX_CLOUD_TITLE = 80
+MAX_ACCOUNT_DISPLAY_NAME = 32
+MAX_PASSWORD_LENGTH = 256
+
+
 class CredentialsRequest(BaseModel):
-    username: str
-    password: str
-    display_name: str = Field("", alias="displayName")
+    username: str = Field(max_length=MAX_ACCOUNT_DISPLAY_NAME)
+    password: str = Field(max_length=MAX_PASSWORD_LENGTH)
+    display_name: str = Field("", alias="displayName", max_length=MAX_ACCOUNT_DISPLAY_NAME)
     model_config = {"populate_by_name": True}
 
 
 class PreferencesRequest(BaseModel):
     preferences: dict[str, object] = Field(default_factory=dict)
+
+    @field_validator("preferences")
+    @classmethod
+    def _validate_preferences(cls, value: dict[str, object]) -> dict[str, object]:
+        return sanitize_preferences(value, strict=True)
 
 
 class ProfileRequest(BaseModel):
@@ -204,7 +221,7 @@ class ProfileRequest(BaseModel):
 
 class CloudGameRequest(BaseModel):
     document: dict[str, Any]
-    title: str = ""
+    title: str = Field("", max_length=MAX_CLOUD_TITLE)
     game_id: int | None = Field(None, alias="gameId")
     model_config = {"populate_by_name": True}
 
@@ -214,7 +231,7 @@ class FavoriteRequest(BaseModel):
 
 
 class SpectateRequest(BaseModel):
-    display_name: str = Field("观众", alias="displayName")
+    display_name: str = Field("观众", alias="displayName", max_length=MAX_PLAYER_NAME)
     model_config = {"populate_by_name": True}
 
 
@@ -223,18 +240,42 @@ class AnalyzeRequest(BaseModel):
     difficulty: PublicDifficulty = Difficulty.BEGINNER
 
 
+SESSION_COOKIE = "xh_session"
+SESSION_MAX_AGE = 30 * 24 * 3600
+
+
 def bearer_token(authorization: str | None) -> str:
     if not authorization or not authorization.startswith("Bearer "):
         raise HTTPException(401, "请先登录")
     return authorization[7:].strip()
 
 
-def current_account(authorization: str | None) -> tuple[Account, str]:
-    token = bearer_token(authorization)
+def current_account(request: Request, authorization: str | None = None) -> tuple[Account, str]:
+    """从 Bearer 头或旧 Web 的 HttpOnly 会话 Cookie 认证账号。
+
+    桌面端/脚本继续用 ``Authorization: Bearer``；旧 Web 不再把令牌放进
+    ``localStorage``（XSS 可直接读走），而是由浏览器自动携带 HttpOnly Cookie。
+    同时提供时 Bearer 优先，避免旧客户端行为变化。
+    """
+    token = bearer_token(authorization) if authorization else request.cookies.get(SESSION_COOKIE, "")
+    if not token:
+        raise HTTPException(401, "请先登录")
     try:
         return accounts.authenticate(token), token
     except AccountError as exc:
         raise HTTPException(401, str(exc)) from exc
+
+
+def _set_session_cookie(response: Response, request: Request, token: str) -> None:
+    response.set_cookie(
+        SESSION_COOKIE,
+        token,
+        max_age=SESSION_MAX_AGE,
+        httponly=True,
+        samesite="lax",
+        secure=request.url.scheme == "https",
+        path="/",
+    )
 
 
 @app.get("/api/health")
@@ -281,31 +322,10 @@ async def profiles() -> list[dict[str, Any]]:
 
 
 def validate_rule_options(values: dict[str, object]) -> dict[str, object]:
-    """按 `RuleOptions` 的字段类型校验，**未知键直接拒绝**。
+    """兼容旧调用点的入口；唯一实现已上移到 ``core.profiles.validate_rule_options``。"""
+    from xionghan_chess.core.profiles import validate_rule_options as _validate
 
-    为什么要这道关：`options` 一路是 `dict[str, object]`，`{"pawn_promotion": "yes"}`
-    会被当成 truthy 打开一条规则 —— 用户传了字符串也能"生效"，事后无从排查。
-    """
-    from dataclasses import fields as dc_fields
-
-    from xionghan_chess.core.profiles import RuleOptions
-
-    schema = {f.name: f.type for f in dc_fields(RuleOptions)}
-    cleaned: dict[str, object] = {}
-    for key, value in values.items():
-        if key not in schema:
-            raise ValueError(f"未知规则开关：{key}")
-        expected = schema[key]
-        if expected is bool or expected == "bool":
-            if not isinstance(value, bool):
-                raise ValueError(f"{key} 需要布尔值，收到 {type(value).__name__}")
-        elif expected is int or expected == "int":
-            if not isinstance(value, int) or isinstance(value, bool):
-                raise ValueError(f"{key} 需要整数，收到 {type(value).__name__}")
-            if key == "no_progress_draw_plies" and not 10 <= value <= 500:
-                raise ValueError(f"{key} 超出合理范围 10–500：{value}")
-        cleaned[key] = value
-    return cleaned
+    return _validate(values)
 
 
 @app.post("/api/rooms")
@@ -621,75 +641,87 @@ async def receive_envelope(websocket: WebSocket) -> Envelope:
 
 
 @app.post("/api/auth/register")
-async def register(request: CredentialsRequest) -> dict[str, Any]:
+async def register(credentials: CredentialsRequest, request: Request, response: Response) -> dict[str, Any]:
     try:
         account, token = await asyncio.to_thread(
-            accounts.register, request.username, request.password, request.display_name
+            accounts.register, credentials.username, credentials.password, credentials.display_name
         )
+        _set_session_cookie(response, request, token)
         return {"account": account.public(), "token": token, "preferences": accounts.preferences(account.id)}
     except AccountError as exc:
         raise HTTPException(400, str(exc)) from exc
 
 
 @app.post("/api/auth/login")
-async def login(request: CredentialsRequest) -> dict[str, Any]:
+async def login(credentials: CredentialsRequest, request: Request, response: Response) -> dict[str, Any]:
     try:
-        account, token = await asyncio.to_thread(accounts.login, request.username, request.password)
+        account, token = await asyncio.to_thread(accounts.login, credentials.username, credentials.password)
+        _set_session_cookie(response, request, token)
         return {"account": account.public(), "token": token, "preferences": accounts.preferences(account.id)}
     except AccountError as exc:
         raise HTTPException(401, str(exc)) from exc
 
 
 @app.post("/api/auth/logout")
-async def logout(authorization: str | None = Header(None)) -> dict[str, Any]:
-    _, token = current_account(authorization)
+async def logout(request: Request, response: Response, authorization: str | None = Header(None)) -> dict[str, Any]:
+    _, token = current_account(request, authorization)
     await asyncio.to_thread(accounts.logout, token)
+    response.delete_cookie(SESSION_COOKIE, path="/")
     return {"ok": True}
 
 
 @app.get("/api/me")
-async def me(authorization: str | None = Header(None)) -> dict[str, Any]:
-    account, _ = current_account(authorization)
+async def me(request: Request, authorization: str | None = Header(None)) -> dict[str, Any]:
+    account, _ = current_account(request, authorization)
     return {"account": account.public(), "preferences": accounts.preferences(account.id)}
 
 
 @app.put("/api/me/preferences")
 async def save_cloud_preferences(
-    request: PreferencesRequest, authorization: str | None = Header(None)
+    payload: PreferencesRequest, request: Request, authorization: str | None = Header(None)
 ) -> dict[str, Any]:
-    account, _ = current_account(authorization)
-    return {"preferences": await asyncio.to_thread(accounts.save_preferences, account.id, request.preferences)}
+    account, _ = current_account(request, authorization)
+    try:
+        return {"preferences": await asyncio.to_thread(accounts.save_preferences, account.id, payload.preferences)}
+    except AccountError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 @app.put("/api/me/profile")
-async def save_profile(request: ProfileRequest, authorization: str | None = Header(None)) -> dict[str, Any]:
-    account, _ = current_account(authorization)
+async def save_profile(
+    payload: ProfileRequest, request: Request, authorization: str | None = Header(None)
+) -> dict[str, Any]:
+    account, _ = current_account(request, authorization)
     try:
-        updated = await asyncio.to_thread(accounts.update_profile, account.id, request.display_name, request.avatar_url)
+        updated = await asyncio.to_thread(accounts.update_profile, account.id, payload.display_name, payload.avatar_url)
         return {"account": updated.public()}
     except AccountError as exc:
         raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/api/me/games")
-async def cloud_games(favorite: bool | None = None, authorization: str | None = Header(None)) -> list[dict[str, Any]]:
-    account, _ = current_account(authorization)
+async def cloud_games(
+    request: Request, favorite: bool | None = None, authorization: str | None = Header(None)
+) -> list[dict[str, Any]]:
+    account, _ = current_account(request, authorization)
     return await asyncio.to_thread(accounts.list_games, account.id, favorite)
 
 
 @app.post("/api/me/games")
-async def save_cloud_game(request: CloudGameRequest, authorization: str | None = Header(None)) -> dict[str, Any]:
-    account, _ = current_account(authorization)
+async def save_cloud_game(
+    payload: CloudGameRequest, request: Request, authorization: str | None = Header(None)
+) -> dict[str, Any]:
+    account, _ = current_account(request, authorization)
     try:
-        game_from_document(request.document)
-        return await asyncio.to_thread(accounts.save_game, account.id, request.document, request.title, request.game_id)
+        game_from_document(payload.document)
+        return await asyncio.to_thread(accounts.save_game, account.id, payload.document, payload.title, payload.game_id)
     except (AccountError, ValueError, KeyError, TypeError) as exc:
         raise HTTPException(400, str(exc)) from exc
 
 
 @app.get("/api/me/games/{game_id}")
-async def cloud_game(game_id: int, authorization: str | None = Header(None)) -> dict[str, Any]:
-    account, _ = current_account(authorization)
+async def cloud_game(game_id: int, request: Request, authorization: str | None = Header(None)) -> dict[str, Any]:
+    account, _ = current_account(request, authorization)
     try:
         return await asyncio.to_thread(accounts.get_game, account.id, game_id)
     except AccountError as exc:
@@ -698,18 +730,18 @@ async def cloud_game(game_id: int, authorization: str | None = Header(None)) -> 
 
 @app.put("/api/me/games/{game_id}/favorite")
 async def favorite_cloud_game(
-    game_id: int, request: FavoriteRequest, authorization: str | None = Header(None)
+    game_id: int, payload: FavoriteRequest, request: Request, authorization: str | None = Header(None)
 ) -> dict[str, Any]:
-    account, _ = current_account(authorization)
+    account, _ = current_account(request, authorization)
     try:
-        return await asyncio.to_thread(accounts.favorite_game, account.id, game_id, request.favorite)
+        return await asyncio.to_thread(accounts.favorite_game, account.id, game_id, payload.favorite)
     except AccountError as exc:
         raise HTTPException(404, str(exc)) from exc
 
 
 @app.delete("/api/me/games/{game_id}")
-async def delete_cloud_game(game_id: int, authorization: str | None = Header(None)) -> dict[str, Any]:
-    account, _ = current_account(authorization)
+async def delete_cloud_game(game_id: int, request: Request, authorization: str | None = Header(None)) -> dict[str, Any]:
+    account, _ = current_account(request, authorization)
     await asyncio.to_thread(accounts.delete_game, account.id, game_id)
     return {"ok": True}
 
@@ -723,18 +755,34 @@ async def analysis(request: AnalyzeRequest) -> dict[str, Any]:
         raise HTTPException(400, str(exc)) from exc
 
 
+def _check_puzzle_read_limit(request: Request) -> None:
+    """题库只读接口的独立限流（审计 Q-06；env 可调，0 关闭）。"""
+    limit = configured_puzzle_limit()
+    if limit <= 0:
+        return
+    retry_after = PUZZLE_LIMITER.hit(f"puzzles:{client_key(request.scope)}", limit)
+    if not retry_after:
+        return
+    raise HTTPException(
+        status_code=429,
+        detail=f"请求过于频繁（上限 {limit} 次/分钟），请 {retry_after} 秒后重试",
+        headers={"Retry-After": str(retry_after)},
+    )
+
+
 @app.get("/api/daily")
-async def daily_puzzle(day: str | None = None) -> dict[str, Any]:
+async def daily_puzzle(request: Request, day: str | None = None) -> dict[str, Any]:
     """每日一题：**选题在服务端算**，前端只负责记"今天做没做"。
 
     为什么不在前端算：星期配方、基准日、桶内指针三件事必须与桌面端逐字一致，
     两处实现必然漂。`?day=` 只为测试与"补做昨天"留口子，正常调用不带。
     """
+    _check_puzzle_read_limit(request)
     try:
         today = _date.fromisoformat(day) if day else _date.today()
     except ValueError as exc:
         raise HTTPException(400, "day 必须是 YYYY-MM-DD") from exc
-    puzzle = daily_quiz.pick_daily(load_puzzles(), today)
+    puzzle = daily_quiz.pick_daily(await asyncio.to_thread(load_puzzles), today)
     if puzzle is None:
         raise HTTPException(404, "题库为空")
     return {"day": today.isoformat(), "puzzle": puzzle.payload(reveal=True)}
@@ -747,17 +795,20 @@ async def version() -> dict[str, Any]:
 
 
 @app.get("/api/puzzles")
-async def puzzles(difficulty: str | None = None) -> list[dict[str, Any]]:
-    items = load_puzzles()
+async def puzzles(request: Request, difficulty: str | None = None) -> list[dict[str, Any]]:
+    _check_puzzle_read_limit(request)
+    items = await asyncio.to_thread(load_puzzles)
     if difficulty:
         items = [item for item in items if item.difficulty == difficulty]
     return [item.summary() for item in items]
 
 
 @app.get("/api/puzzles/{puzzle_id}")
-async def puzzle(puzzle_id: str, reveal: bool = False) -> dict[str, Any]:
+async def puzzle(puzzle_id: str, request: Request, reveal: bool = False) -> dict[str, Any]:
+    _check_puzzle_read_limit(request)
     try:
-        return puzzle_by_id(puzzle_id).payload(reveal)
+        item = await asyncio.to_thread(puzzle_by_id, puzzle_id)
+        return item.payload(reveal)
     except KeyError as exc:
         raise HTTPException(404, "习题不存在") from exc
 

@@ -2,7 +2,7 @@
 
 在 13×13 扩展棋盘上展开、融合匈奴与东汉历史文化元素的中国象棋变体。Windows 桌面端、Web 端与 Android 端共享同一套 Python 规则、AI、联机协议和 `.xhgame` 棋谱格式；对局既可以在本机单机进行，也可以连接自建的 FastAPI 服务进行在线对战。
 
-- **当前版本**：2.3.0（唯一来源：`src/xionghan_chess/__init__.py` 的 `__version__`；`pyproject.toml` 的 version 是动态读取它）
+- **当前版本**：2.4.0（唯一来源：`src/xionghan_chess/__init__.py` 的 `__version__`；`pyproject.toml` 的 version 是动态读取它）
 - 棋子行棋规则：[docs/PIECE_RULES.md](docs/PIECE_RULES.md)；对局与胜负规则：[docs/RULES.md](docs/RULES.md)
 - 玩家操作与常见问题：[HELP.md](src/xionghan_chess/desktop/resources/docs/HELP.md)
 
@@ -170,7 +170,7 @@ xionghan-chess-next/
 - Linux 服务器部署：[docs/LINUX_DEPLOY.md](docs/LINUX_DEPLOY.md)、运行与部署（桌面/网页/Docker）：[docs/release/RUN.md](docs/release/RUN.md)
 - 玩家帮助与 FAQ：[HELP.md](src/xionghan_chess/desktop/resources/docs/HELP.md)（**仓库内唯一一份**：桌面端运行期加载并随包分发，`docs/HELP.md` 旧副本已删除）
 - 项目愿景：[ABOUT.md](src/xionghan_chess/desktop/resources/docs/ABOUT.md)（**仓库内唯一一份**：桌面端运行期加载并随包分发的权威副本，`docs/ABOUT.md` 旧副本已删除）
-- 变更记录：[docs/CHANGELOG_2.3.0.md](docs/CHANGELOG_2.3.0.md)（最近一份）；历史版本的变更记录与交付说明见 [docs/archive/](docs/archive/) 与 [docs/README.md](docs/README.md) 的 release 索引
+- 变更记录：[docs/CHANGELOG_2.4.0.md](docs/CHANGELOG_2.4.0.md)（最近一份）；历史版本的变更记录与交付说明见 [docs/archive/](docs/archive/) 与 [docs/README.md](docs/README.md) 的 release 索引
 - 排障：[docs/TROUBLESHOOTING.md](docs/TROUBLESHOOTING.md)
 
 ## 许可证

@@ -57,7 +57,7 @@ python -m http.server 8123
 
 ```bash
 python scripts/build_webapp_bundle.py   # 在仓库根目录执行
-# 产物：webapp/dist/index.html（约 267 KB，自包含）
+# 产物：webapp/dist/index.html（约 514 KiB / 526,121 字节，自包含）
 ```
 
 构建脚本会把 CSS、全部 ES 模块和 AI Worker 内联进一个 HTML。

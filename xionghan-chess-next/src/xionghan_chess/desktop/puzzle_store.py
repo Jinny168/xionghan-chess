@@ -25,6 +25,7 @@ from pathlib import Path
 
 from xionghan_chess.core.puzzles import Puzzle, load_puzzles, move_to_dict
 
+from .atomic import atomic_write_text, backup_path
 from .config import puzzles_file
 from .texts import dl, dlf
 
@@ -69,10 +70,22 @@ def load_user_puzzles(path: Path | None = None) -> tuple[list[Puzzle], str]:
     """
     target = path or puzzles_file()
     if not target.is_file():
+        backup = backup_path(target)
+        if backup.is_file():
+            try:
+                return load_puzzles(backup), dlf("自定义题库主文件缺失，已从备份恢复。")
+            except Exception:
+                pass
         return [], ""
     try:
         return load_puzzles(target), ""
     except Exception as exc:  # noqa: BLE001 —— 任何解析失败都只影响自定义题库
+        backup = backup_path(target)
+        if backup.is_file():
+            try:
+                return load_puzzles(backup), dlf("自定义题库主文件损坏，已从备份读取：{exc}", exc=exc)
+            except Exception:
+                pass
         return [], dlf("自定义题库读取失败（已忽略）：{exc}", exc=exc)
 
 
@@ -115,7 +128,6 @@ def install_puzzles(source: Path, path: Path | None = None) -> InstallResult:
         known.add(puzzle.id)
 
     if added:
-        target.parent.mkdir(parents=True, exist_ok=True)
         payload = [_entry(puzzle) for puzzle in [*current, *added]]
-        target.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8", newline="\n")
+        atomic_write_text(target, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
     return InstallResult(added=len(added), skipped=skipped, total=len(current) + len(added))

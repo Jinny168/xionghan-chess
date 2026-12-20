@@ -14,10 +14,15 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from xionghan_chess.core.avatars import normalize_avatar
+from xionghan_chess.core.preferences import PreferenceError, sanitize_preferences
 
 
 class AccountError(ValueError):
     pass
+
+
+MAX_PASSWORD_LENGTH = 256
+MAX_CLOUD_TITLE_LENGTH = 80
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +101,11 @@ class AccountStore:
             raise AccountError("用户名须为 3-32 位字母、数字、下划线或连字符")
         if len(password) < 8:
             raise AccountError("密码至少需要 8 个字符")
+        if len(password) > MAX_PASSWORD_LENGTH:
+            raise AccountError(f"密码不能超过 {MAX_PASSWORD_LENGTH} 个字符")
+        display_name = display_name.strip() or username
+        if len(display_name) > 32:
+            raise AccountError("显示名称须为 1-32 个字符")
         salt = secrets.token_hex(16)
         password_hash = self._password_hash(password, salt)
         now = int(time.time())
@@ -103,19 +113,21 @@ class AccountStore:
             with self._lock, self.connect() as db:
                 cursor = db.execute(
                     "INSERT INTO users(username,display_name,password_hash,salt,created_at) VALUES(?,?,?,?,?)",
-                    (username, display_name.strip() or username, password_hash, salt, now),
+                    (username, display_name, password_hash, salt, now),
                 )
                 # 不变式：sqlite3 的 `lastrowid` 标注是 `int | None`（对非 INSERT 语句
                 # 才可能是 None），这条 INSERT 成功返回时必有自增主键。用 assert 表达，
                 # 而不是 `or 0` —— 真的拿到 None 时应当立刻炸，不该静默写出 id=0 的账号。
                 row_id = cursor.lastrowid
                 assert row_id is not None, "INSERT users 未返回自增主键"
-                account = Account(int(row_id), username, display_name.strip() or username, "", now)
+                account = Account(int(row_id), username, display_name, "", now)
         except sqlite3.IntegrityError as exc:
             raise AccountError("用户名已存在") from exc
         return account, self._create_session(account.id)
 
     def login(self, username: str, password: str) -> tuple[Account, str]:
+        if len(password) > MAX_PASSWORD_LENGTH:
+            raise AccountError("用户名或密码错误")
         with self.connect() as db:
             row = db.execute("SELECT * FROM users WHERE username=?", (username.strip(),)).fetchone()
         if row is None or not hmac.compare_digest(row["password_hash"], self._password_hash(password, row["salt"])):
@@ -141,15 +153,30 @@ class AccountStore:
     def preferences(self, user_id: int) -> dict[str, Any]:
         with self.connect() as db:
             row = db.execute("SELECT preferences FROM users WHERE id=?", (user_id,)).fetchone()
-        return json.loads(row[0]) if row else {}
+        if not row:
+            return {}
+        try:
+            raw = json.loads(row[0])
+        except (TypeError, json.JSONDecodeError):
+            return {}
+        # 旧库可能存过任意 JSON：读出时同样按白名单收敛，避免脏键流向客户端。
+        return sanitize_preferences(raw, strict=False)
 
     def save_preferences(self, user_id: int, preferences: dict[str, Any]) -> dict[str, Any]:
-        clean = json.loads(json.dumps(preferences))
+        # 存储入口再做一次校验：不只是 HTTP 层，脚本/旧调用点也不能写入垃圾键。
+        try:
+            clean = sanitize_preferences(preferences, strict=True)
+        except PreferenceError as exc:
+            raise AccountError(str(exc)) from exc
         with self._lock, self.connect() as db:
             row = db.execute("SELECT preferences FROM users WHERE id=?", (user_id,)).fetchone()
-            current = json.loads(row[0]) if row and row[0] else {}
+            try:
+                current = sanitize_preferences(json.loads(row[0]) if row and row[0] else {}, strict=False)
+            except (TypeError, json.JSONDecodeError):
+                current = {}
             current.update(clean)
-            db.execute("UPDATE users SET preferences=? WHERE id=?", (json.dumps(current, ensure_ascii=False), user_id))
+            encoded = json.dumps(current, ensure_ascii=False)
+            db.execute("UPDATE users SET preferences=? WHERE id=?", (encoded, user_id))
         return current
 
     def update_profile(self, user_id: int, display_name: str, avatar_url: str) -> Account:
@@ -181,6 +208,9 @@ class AccountStore:
     def save_game(
         self, user_id: int, document: dict[str, Any], title: str = "", game_id: int | None = None
     ) -> dict[str, Any]:
+        title = title.strip() or "匈汉棋局"
+        if len(title) > MAX_CLOUD_TITLE_LENGTH:
+            raise AccountError(f"棋局标题不能超过 {MAX_CLOUD_TITLE_LENGTH} 个字符")
         encoded = json.dumps(document, ensure_ascii=False)
         now = int(time.time())
         # 落库后的 id 单独用一个已确定非 None 的局部量承接：形参 `game_id` 是
@@ -191,7 +221,7 @@ class AccountStore:
             if game_id is None:
                 cursor = db.execute(
                     "INSERT INTO cloud_games(user_id,title,document,created_at,updated_at) VALUES(?,?,?,?,?)",
-                    (user_id, title.strip() or "匈汉棋局", encoded, now, now),
+                    (user_id, title, encoded, now, now),
                 )
                 row_id = cursor.lastrowid
                 assert row_id is not None, "INSERT cloud_games 未返回自增主键"
@@ -199,7 +229,7 @@ class AccountStore:
             else:
                 cursor = db.execute(
                     "UPDATE cloud_games SET title=?,document=?,updated_at=? WHERE id=? AND user_id=?",
-                    (title.strip() or "匈汉棋局", encoded, now, game_id, user_id),
+                    (title, encoded, now, game_id, user_id),
                 )
                 if not cursor.rowcount:
                     raise AccountError("云端棋局不存在")

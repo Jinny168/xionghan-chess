@@ -5,7 +5,7 @@
  * - ASSETS 必须覆盖 webapp/js 下全部模块，漏一个就会首装离线缺模块。
  * - /api 请求不调用 respondWith，完全交给浏览器直接访问网络（避免旧快照被钉死）。
  */
-const CACHE = 'xh-web-2.3.0';
+const CACHE = 'xh-web-2.4.0';
 const ASSETS = [
   './',
   './index.html',

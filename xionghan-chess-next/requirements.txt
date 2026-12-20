@@ -1,4 +1,4 @@
-# Xionghan Chess v1.5.0 unified install set
+# Xionghan Chess unified install set（版本号单一来源：src/xionghan_chess/__init__.py）
 -e .[desktop,build,test]
 # Server-only: pip install -r requirements/server.txt
 # Desktop-only: pip install -r requirements/desktop.txt

@@ -1,7 +1,7 @@
 # 文档索引
 
 > 索引本身不是权威内容，只负责指路。**archive 组为历史快照，只读不改，不代表当前实现。**
-> 最后核对日期：2026-12-20，对应基线 HEAD `387b794`（v2.3.0；本轮代码质量审计见 [AUDIT_CODE_QUALITY_2.3.0_2026-12-20.md](AUDIT_CODE_QUALITY_2.3.0_2026-12-20.md)）。
+> 最后核对日期：2026-12-20，对应版本 v2.4.0（代码质量审计整改落地；审计基线 `387b794`，见 [AUDIT_CODE_QUALITY_2.3.0_2026-12-20.md](AUDIT_CODE_QUALITY_2.3.0_2026-12-20.md) 与 [CHANGELOG_2.4.0.md](CHANGELOG_2.4.0.md)）。
 
 ## current · 维护中（可更新）
 
@@ -15,10 +15,10 @@
 | [PUZZLE_LIBRARY.md](PUZZLE_LIBRARY.md) | 题库清单（自动生成，勿手改） | ✅ 维护中 |
 | [AUDIT_1.7.5_full.md](AUDIT_1.7.5_full.md) | v1.7.5 全面审计（含 S1–S5 执行记录） | 参考 |
 | [AUDIT_2.2.2_2026-12-20.md](AUDIT_2.2.2_2026-12-20.md) | v2.2.2 全面审计（2026-12-20，历史） | 参考 |
-| [AUDIT_CODE_QUALITY_2.3.0_2026-12-20.md](AUDIT_CODE_QUALITY_2.3.0_2026-12-20.md) | v2.3.0 代码质量深度审计（2026-12-20，最新） | 参考 |
+| [AUDIT_CODE_QUALITY_2.3.0_2026-12-20.md](AUDIT_CODE_QUALITY_2.3.0_2026-12-20.md) | v2.3.0 代码质量深度审计（2026-12-20，已回填整改状态） | 参考 |
 | [ITERATION_PLAN_2026-12-20.md](ITERATION_PLAN_2026-12-20.md) | 2026-12-20 审计轮迭代升级计划（2.2.3） | 参考 |
 | [ITERATION_PLAN_FRONTEND_BACKEND_2026-12-20.md](ITERATION_PLAN_FRONTEND_BACKEND_2026-12-20.md) | 2026-12-20 前后端审计与迭代升级计划（2.3.0） | ✅ 当前 |
-| [ITERATION_PLAN_CODE_QUALITY_2026-12-20.md](ITERATION_PLAN_CODE_QUALITY_2026-12-20.md) | 2026-12-20 代码质量审计计划与整改路线（待执行） | 参考 |
+| [ITERATION_PLAN_CODE_QUALITY_2026-12-20.md](ITERATION_PLAN_CODE_QUALITY_2026-12-20.md) | 2026-12-20 代码质量审计计划与整改路线（B0/B1/B2 已落地） | 参考 |
 | [RETRO_S4_2026-11-11.md](RETRO_S4_2026-11-11.md) | S4 复盘：五条可复用教训、引用清单、遗留项 | ✅ 维护中 |
 
 ## rules · 规则与棋型
@@ -38,7 +38,8 @@
 | [ANDROID.md](ANDROID.md) | Android 客户端 | ✅ 权威 |
 | [WEBSOCKET_PROTOCOL.md](WEBSOCKET_PROTOCOL.md) | WebSocket 协议契约（现行，随服务端实现更新） | ✅ 权威 |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 常见问题 | ✅ 权威 |
-| [CHANGELOG_2.3.0.md](CHANGELOG_2.3.0.md) | 最近一份更新日志（当前 `__version__` = 2.3.0） | ✅ 当前 |
+| [CHANGELOG_2.4.0.md](CHANGELOG_2.4.0.md) | 最近一份更新日志（当前 `__version__` = 2.4.0，代码质量审计整改） | ✅ 当前 |
+| [CHANGELOG_2.3.0.md](CHANGELOG_2.3.0.md) | 上一版更新日志（2.3.0） | 参考 |
 | [CHANGELOG_2.2.3.md](CHANGELOG_2.2.3.md) | 上一版更新日志（2.2.3） | 参考 |
 | [CHANGELOG_2.2.2.md](CHANGELOG_2.2.2.md) | 历史更新日志（2.2.2） | 参考 |
 | [CHANGELOG_2.2.0.md](CHANGELOG_2.2.0.md) | 历史更新日志（2.2.0） | 参考 |
@@ -103,6 +104,7 @@
 | [archive/AUDIT_STRUCTURE_1.7.0.md](archive/AUDIT_STRUCTURE_1.7.0.md) | 匈汉象棋 v1.7.0 结构审计报告（目录 / 命名 / 依赖 / 职责） | ❌ 历史快照 |
 | [archive/AUDIT_TESTABILITY_1.7.0.md](archive/AUDIT_TESTABILITY_1.7.0.md) | 可验证性审计报告（v1.7.0） | ❌ 历史快照 |
 | [archive/AUDIT_v1.3.0_analysis.md](archive/AUDIT_v1.3.0_analysis.md) | 匈汉象棋 v1.3.0 全栈审计与安卓重构方案 | ❌ 历史快照 |
+| [archive/KNOWN_ISSUES_CLOSED_2026-12-20.md](archive/KNOWN_ISSUES_CLOSED_2026-12-20.md) | 已闭环 KNOWN_ISSUES 条目归档（2026-12-20） | ❌ 历史快照 |
 | [archive/AUDIT_v1.3.0_post_review.md](archive/AUDIT_v1.3.0_post_review.md) | 匈汉象棋 v1.3.0 优化成果审查报告 | ❌ 历史快照 |
 | [archive/AUDIT_v1.4.0_full.md](archive/AUDIT_v1.4.0_full.md) | 匈汉象棋 v1.4.0 全栈工程审计与交付报告 | ❌ 历史快照 |
 | [archive/AUDIT_v1.6.0_full.md](archive/AUDIT_v1.6.0_full.md) | 匈汉象棋 v1.6.0 全栈审计复核（摘要） | ❌ 历史快照 |

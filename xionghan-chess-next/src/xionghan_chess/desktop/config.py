@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 from collections.abc import Callable, Mapping
@@ -9,7 +10,11 @@ from pathlib import Path
 from typing import Any
 
 from ..core.game import DEFAULT_INITIAL_MINUTES
-from ..core.profiles import RuleOptions
+from ..core.profiles import OPTION_ALIASES, RuleOptions, validate_rule_options
+from .atomic import atomic_write_text, read_json_with_backup
+from .texts import dlf
+
+LOGGER = logging.getLogger(__name__)
 
 
 def config_root(platform: str | None = None, environ: Mapping[str, str] | None = None) -> Path:
@@ -189,23 +194,29 @@ def _same_effective_rule_options(old_value: object, new_value: object) -> bool:
 
 
 def sanitize_rule_options(values: object) -> dict[str, Any]:
-    """丢掉**对生效值没有任何影响**的键（已删除的选项、拼错的键）。
+    """按统一规则校验逐项收敛 `rule_options`（审计 Q-03/Q-07）。
 
-    定义就是定义：把某个键去掉之后，`RuleOptions.merged()` 的结果不再变化 → 它是垃圾键。
-    这样不必在 config 里再抄一份"哪些键还算数"的名单（名单会漂），
-    也不用为此把 `merged()` 的别名表提升成公共常量。
-
-    32 个键的 O(n²) 只在迁移里跑一次，代价可以忽略。
+    非 dict → `{}`；未知/已删除键丢弃；已知键必须通过 `validate_rule_options`
+    的类型与范围校验（``"false"``、``"oops"`` 等坏值丢弃而不是延迟到走子时崩溃）。
+    旧别名（如 `pawn_promotion_enabled`）翻译成当前字段名后同样校验。
     """
     if not isinstance(values, dict):
         return {}
-    baseline = effective_rule_options(values)
-    clean: dict[str, Any] = {}
-    for key, value in values.items():
-        without = {k: v for k, v in values.items() if k != key}
-        if effective_rule_options(without) != baseline:
-            clean[key] = value
-    return clean
+    cleaned: dict[str, Any] = {}
+    for raw_key, raw_value in values.items():
+        if not isinstance(raw_key, str):
+            continue
+        if raw_key in {"archer_weak_mode", "sheWeakMode", "she_weak_mode"}:
+            if "archer_enhanced_mode" not in values and isinstance(raw_value, bool):
+                cleaned["archer_enhanced_mode"] = not raw_value
+            continue
+        key = OPTION_ALIASES.get(raw_key, raw_key)
+        try:
+            validated = validate_rule_options({key: raw_value}, reject_unknown=True)
+        except ValueError:
+            continue
+        cleaned.update(validated)
+    return cleaned
 
 
 def _as_int(value: Any, default: int, low: int, high: int) -> int:
@@ -352,12 +363,21 @@ def _normalize_background(value: object) -> str:
 
 
 def load_config() -> dict[str, Any]:
+    path = config_path()
     try:
-        raw = json.loads(config_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError, TypeError):
+        raw, recovered = read_json_with_backup(path)
+    except (OSError, ValueError, TypeError) as exc:
+        LOGGER.warning(dlf("配置文件读取失败，使用默认配置：{path} ({detail})", path=path, detail=exc))
         return dict(DEFAULTS)
     if not isinstance(raw, dict):
+        LOGGER.warning(dlf("配置文件不是 JSON 对象，使用默认配置：{path}", path=path))
         return dict(DEFAULTS)
+    if recovered:
+        LOGGER.warning(dlf("配置文件损坏，已从备份恢复：{path}", path=path))
+        try:
+            atomic_write_text(path, json.dumps(raw, ensure_ascii=False, indent=2), backup=False)
+        except OSError:
+            pass
     migrated, changed = migrate(raw)
     merged = {**DEFAULTS, **migrated}
     # 数值键的收敛必须**在迁移之后**再无条件跑一次：v2 配置不进迁移循环，坏值会原样
@@ -366,6 +386,9 @@ def load_config() -> dict[str, Any]:
     # 读盘不该因为「值被夹紧」而写盘。
     if _schema_version(raw) <= CONFIG_VERSION:
         merged = _coerce_numeric(merged)
+        merged["rule_options"] = sanitize_rule_options(merged.get("rule_options"))
+        if not isinstance(merged.get("setup_slots"), dict):
+            merged["setup_slots"] = {}
 
     # B 项（棋子美术偏好）纠错：1.6.x 的 `piece_render` 是 1.7.0 新增键，由 :362 的
     # `{**DEFAULTS, **migrated}` 程序补出 `"glyph"` —— 那不是用户的选择；而当时的
@@ -405,4 +428,4 @@ def load_config() -> dict[str, Any]:
 
 
 def save_config(data: dict[str, Any]) -> None:
-    config_path().write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    atomic_write_text(config_path(), json.dumps(data, ensure_ascii=False, indent=2))

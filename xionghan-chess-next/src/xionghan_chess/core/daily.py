@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import date, timedelta
+from datetime import date
 from typing import Iterable
 
 from .puzzles import Puzzle
@@ -120,10 +120,6 @@ def pick_daily(puzzles: Iterable[Puzzle], day: date) -> Puzzle | None:
         index = (day_index(day, candidate) - 1) % len(bucket)
         return bucket[index]
     return None
-
-
-def yesterday_of(day: date) -> date:
-    return day - timedelta(days=1)
 
 
 def start_today(record: DailyRecord, day: date, puzzle: Puzzle | None) -> DailyRecord:
