@@ -515,62 +515,63 @@ class ChessAI:
             return self.root_scores[0][0] if self.root_scores else -math.inf, ordered[0]
         return best_score, best_move
 
-    def _search(
+    def _probe_transposition(
+        self, entry: TTEntry | None, depth: int, alpha: float, beta: float
+    ) -> tuple[float | None, float, float]:
+        """命中置换表时返回截断分或收敛后的 alpha/beta。"""
+        if entry is None or entry.depth < depth:
+            return None, alpha, beta
+        if entry.bound is Bound.EXACT:
+            return entry.score, alpha, beta
+        if entry.bound is Bound.LOWER:
+            alpha = max(alpha, entry.score)
+        else:
+            beta = min(beta, entry.score)
+        if alpha >= beta:
+            return entry.score, alpha, beta
+        return None, alpha, beta
+
+    def _try_null_move_cutoff(
         self,
         game: Game,
+        depth: int,
+        beta: float,
+        allow_null: bool,
+        in_check: bool,
+        deadline: float,
+        cancel: threading.Event | None,
+        ply: int,
+    ) -> float | None:
+        if not (allow_null and depth >= 4 and not in_check and math.isfinite(beta) and self._can_null_move(game)):
+            return None
+        null_state = game.state.clone()
+        null_state.turn = null_state.turn.opponent
+        null_game = Game.from_state(null_state, game.options, game.setup)
+        reduction = 2 + depth // 4
+        score = -self._search(
+            null_game, max(0, depth - 1 - reduction), -beta, -beta + 1, deadline, cancel, ply + 1, False
+        )
+        if score >= beta:
+            self.null_prunes += 1
+            return beta
+        return None
+
+    def _search_children(
+        self,
+        game: Game,
+        moves: list[Move],
         depth: int,
         alpha: float,
         beta: float,
         deadline: float,
         cancel: threading.Event | None,
         ply: int,
-        allow_null: bool = True,
-    ) -> float:
-        self._guard(deadline, cancel)
-        self.nodes += 1
-        # `max_nodes=N` 允许 N 个节点跑完；第 N+1 个进入时才截断。
-        if self._config.max_nodes is not None and self.nodes > self._config.max_nodes:
-            self._timeout_reason = "nodes"
-            raise SearchTimeout
-        key = evaluation_key(game.rules, game.state)
-        original_alpha = alpha
-        original_beta = beta
-        entry = self.transposition.get(key)
-        if entry and entry.depth >= depth:
-            if entry.bound is Bound.EXACT:
-                return entry.score
-            if entry.bound is Bound.LOWER:
-                alpha = max(alpha, entry.score)
-            else:
-                beta = min(beta, entry.score)
-            if alpha >= beta:
-                return entry.score
-
-        if depth <= 0:
-            # 每次**一次静态搜索**开始时归位计数：cap 限制的是这一次静态搜索的节点数，
-            # 不是该根着法整棵深度树的累计 —— 后者会随"尝试更深的深度"线性上涨，
-            # 根本不能当"吃子链跑飞"的信号（medium 明明 depth=1 也会报 trunc=12 就是这个）。
-            self._qnode_base = self.qnodes
-            return self._quiescence(game, alpha, beta, deadline, cancel, ply, self.quiescence_depth)
-        in_check = game.rules.in_check(game.state, game.state.turn)
-        if allow_null and depth >= 4 and not in_check and math.isfinite(beta) and self._can_null_move(game):
-            null_state = game.state.clone()
-            null_state.turn = null_state.turn.opponent
-            null_game = Game.from_state(null_state, game.options, game.setup)
-            reduction = 2 + depth // 4
-            score = -self._search(
-                null_game, max(0, depth - 1 - reduction), -beta, -beta + 1, deadline, cancel, ply + 1, False
-            )
-            if score >= beta:
-                self.null_prunes += 1
-                return beta
-        moves = game.rules.legal_moves(game.state)
-        if not moves:
-            return -VALUES[PieceType.KING] + ply
-
+        in_check: bool,
+        tt_move: Move | None,
+    ) -> tuple[float, Move | None]:
         value = -math.inf
-        best_move = None
-        ordered = self._order(game, moves, entry.best_move if entry else None, ply, deadline, cancel)
+        best_move: Move | None = None
+        ordered = self._order(game, moves, tt_move, ply, deadline, cancel)
         if not in_check:
             base_limit = self._config.branch_limit
             ordered = ordered[: base_limit + max(0, 4 - depth) * 2]
@@ -610,7 +611,52 @@ class ChessAI:
                         killers.insert(0, move)
                         del killers[2:]
                 break
+        return value, best_move
 
+    def _search(
+        self,
+        game: Game,
+        depth: int,
+        alpha: float,
+        beta: float,
+        deadline: float,
+        cancel: threading.Event | None,
+        ply: int,
+        allow_null: bool = True,
+    ) -> float:
+        self._guard(deadline, cancel)
+        self.nodes += 1
+        # `max_nodes=N` 允许 N 个节点跑完；第 N+1 个进入时才截断。
+        if self._config.max_nodes is not None and self.nodes > self._config.max_nodes:
+            self._timeout_reason = "nodes"
+            raise SearchTimeout
+        key = evaluation_key(game.rules, game.state)
+        original_alpha = alpha
+        original_beta = beta
+        entry = self.transposition.get(key)
+        cutoff, alpha, beta = self._probe_transposition(entry, depth, alpha, beta)
+        if cutoff is not None:
+            return cutoff
+
+        if depth <= 0:
+            # 每次**一次静态搜索**开始时归位计数：cap 限制的是这一次静态搜索的节点数，
+            # 不是该根着法整棵深度树的累计 —— 后者会随"尝试更深的深度"线性上涨，
+            # 根本不能当"吃子链跑飞"的信号（medium 明明 depth=1 也会报 trunc=12 就是这个）。
+            self._qnode_base = self.qnodes
+            return self._quiescence(game, alpha, beta, deadline, cancel, ply, self.quiescence_depth)
+        in_check = game.rules.in_check(game.state, game.state.turn)
+        null_cutoff = self._try_null_move_cutoff(
+            game, depth, beta, allow_null, in_check, deadline, cancel, ply
+        )
+        if null_cutoff is not None:
+            return null_cutoff
+        moves = game.rules.legal_moves(game.state)
+        if not moves:
+            return -VALUES[PieceType.KING] + ply
+
+        value, best_move = self._search_children(
+            game, moves, depth, alpha, beta, deadline, cancel, ply, in_check, entry.best_move if entry else None
+        )
         bound = Bound.EXACT
         if value <= original_alpha:
             bound = Bound.UPPER

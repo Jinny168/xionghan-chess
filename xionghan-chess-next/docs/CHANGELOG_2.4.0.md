@@ -32,7 +32,13 @@
 
 ## 质量债（B2 · P3）
 
-- **Q-11 热点拆分**：`core/benchmark.py` 将 `benchmark_match` 拆为 `_play_benchmark_game` + `_summarize_benchmark`（逐局逻辑/报告汇总各自可单测）；其余 UI/搜索热点与旧 Web 单行格式保持稳定，列入后续专项（避免大规模触碰既有源码守卫测试）。
+- **Q-11 热点拆分（已全部落地）**
+  - `core/benchmark.py`：`benchmark_match` 拆为 `_play_benchmark_game` + `_summarize_benchmark`。
+  - `core/ai.py`：`_search` 拆出 `_probe_transposition`、`_try_null_move_cutoff`、`_search_children`，节点预算/置换表/LMR/空着裁剪行为不变。
+  - `core/mcts.py`：`choose_move` 拆出 `_root_candidates`、`_has_budget`、`_run_simulation`，时间盒与取消语义不变。
+  - `desktop/ui/dialogs.py`：`SettingsDialog.__init__` 拆为控件创建（`_create_*_controls`）与标签页构建（`_build_*_tab` / `_build_rule_page`）。
+  - `desktop/app.py`：`MainWindow._build` 拆为菜单/棋盘/侧栏构建方法；`_judge_puzzle` 拆为 `_reject_puzzle_move` / `_finish_puzzle` / `_play_puzzle_reply`；`account_sync` 拆为 `_account_login` / `_account_action` 及资料、上传、偏好、云端棋谱四个子流程。
+  - 旧 Web `web/js/app.js` 的单行紧凑写法**确认为刻意约定**（40+ 条源码守卫按文本/单行正则抽取函数与片段）；本轮不整体重排，避免无功能收益的大规模测试改写。
 - **Q-12 清理孤儿 helper**：删除 `core/daily.py:yesterday_of`、`desktop/ui/piece_assets.py:disk_radius/cached_count`。
 - **Q-13 版本源自动同步**：新增 `scripts/sync_version.py --check/--write`，以 `__version__` 为唯一来源同步/校验 package.json、docker-compose、Android csproj/离线大厅、PyInstaller version_info、旧 Web cache-buster、webapp SW 缓存名、README 当前版本与 HTTP 策略注释；版本号升至 **2.4.0**。
 - **Q-14 文档漂移收口**：`requirements.txt` 去掉 v1.5.0 残留；`webapp/README.md` 更新单文件体积；`docs/KNOWN_ISSUES.md` 移除已闭环条目并归档至 `docs/archive/KNOWN_ISSUES_CLOSED_2026-12-20.md`。
@@ -44,5 +50,6 @@
 - 主门禁：`pytest tests/ -m "not slow"` → **1857 passed / 22 skipped / 15 deselected**。
 - 静态门禁：`ruff check .`、`mypy`（core+service strict，28 source files）、`check_undefined_names.py`、`check_annotations.py`（98.3%）、`compileall`、`node --check`、`sync_version.py --check` 全通过。
 - 产物链：S1–S6 按序重建 + 校验通过（`gen_web_profiles` / `build_webapp_bundle` / `gen_rule_fixtures` / `verify-rules` / `--selftest` / `verify-movegen` / `verify-position-key` / `verify-bundle`）；`scripts/desktop_smoke.py` offscreen 冒烟 `DESKTOP_SMOKE_OK`。
-- 限制：Android C#/APK 构建未在本机执行（仅静态守卫）；`Q-11` 其余 UI/AI 热点与旧 Web 单行格式治理留待后续专项。
+- 限制：Android C#/APK 构建未在本机执行（仅静态守卫）。
 - 旧 Web `web/index.html`、`web/js/app.js`、`web/js/atlas.js` cache-buster 与 `webapp/sw.js` 已随 2.4.0 同步。
+- Windows 桌面版：`packaging/build_windows.ps1` 构建 `release/匈漢象棋-2.4.0-桌面版.exe`（61,978,957 B，FileVersion/ProductVersion 2.4.0.0），`scripts/probe_exe.py` 返回 `EXE_PROBE_OK`（数据目录创建 + 进程存活）；SHA256 `9A12636B908B51408F79C0A15AD8330F7140FED8962060FDA72E1B3F03E989DC`（单次构建指纹，非字节可复现）。发布说明已更新至 `release/README.md`。

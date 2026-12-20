@@ -228,7 +228,7 @@
 | Q-08 | P2 | `desktop/config.py:407-408`；`desktop/storage.py:25,113,119`；`desktop/puzzle_store.py:120` | 源码审读 | B1 | 已整改（原子写盘+`.bak` 恢复） |
 | Q-09 | P2 | `android/AndroidManifest.xml:3`；`android/MainActivity.cs:18,47-48,55,372-391` | 源码审读 | B1 | 已整改（WebView 加固；C# 未编译，静态守卫） |
 | Q-10 | P2 | `tests/test_webapp_online_options.py:1-66`；全仓测试统计 | 测试源码审读 + 运行方式核对 | B1 | 已整改（Node/旧 Web DOM/`net.js` 运行时探针） |
-| Q-11 | P3 | `core/benchmark.py:302`；`desktop/ui/dialogs.py:145`；`desktop/app.py:253,927,1920`；`core/ai.py:518`；`web/js/app.js` | AST 扫描 + JS 行宽统计 | B2 | 部分整改（`benchmark_match` 已拆；其余列后续专项） |
+| Q-11 | P3 | `core/benchmark.py:302`；`desktop/ui/dialogs.py:145`；`desktop/app.py:253,927,1920`；`core/ai.py:518`；`web/js/app.js` | AST 扫描 + JS 行宽统计 | B2 | 已整改（benchmark/ai/mcts/桌面热点已拆；旧 Web 紧凑格式定为文本守卫契约） |
 | Q-12 | P3 | `core/daily.py:125`；`desktop/ui/piece_assets.py:105,226` | 全词引用扫描（src/tests/scripts） | B2 | 已整改（孤儿 helper 已删） |
 | Q-13 | P3 | 版本源多处；`git log` 版本修复记录 | `git grep 2.3.0` + 提交历史 | B2 | 已整改（`scripts/sync_version.py`） |
 | Q-14 | P3 | `requirements.txt:1`；`webapp/README.md:60`；`docs/KNOWN_ISSUES.md:3,72-76,98` | 文件原文核对 | B2 | 已整改（元数据/README/归档收口） |
@@ -245,4 +245,5 @@
 - 主门禁：`pytest tests/ -m "not slow"` → **1857 passed / 22 skipped / 15 deselected**（较审计基线 +29 条新增回归/运行时测试）。
 - 静态门禁：`ruff check .` 全绿；`mypy`（core+service strict，28 source files）零错误；`check_undefined_names.py` / `check_annotations.py`（98.3%）/ `compileall` / `node --check` 通过；`scripts/sync_version.py --check` 报告 2.4.0 派生物一致。
 - 产物链：S1–S6 按序重建并校验通过（`gen_web_profiles` → `build_webapp_bundle` → `gen_rule_fixtures` → `verify-rules` / `--selftest` / `verify-movegen` / `verify-position-key` / `verify-bundle`）；`desktop_smoke.py`（offscreen）`DESKTOP_SMOKE_OK`。
-- 限制：Android C#/APK 构建未在本机执行（仅静态源码/清单/网络配置守卫）；`Q-11` 其余热点与旧 Web 单行格式治理仍为后续专项。
+- 限制：Android C#/APK 构建未在本机执行（仅源码/清单/网络配置静态守卫）。
+- 后续收尾（同日）：`Q-11` 剩余热点已全部拆分；旧 Web 紧凑格式经评估为 40+ 条源码守卫依赖的刻意约定，保留不重排。`release/匈漢象棋-2.4.0-桌面版.exe` 已构建并通过 `probe_exe.py` 冒活，随 v2.4.0 GitHub Release 发布。详见 [PROJECT_LOG_2026-12-20.md](PROJECT_LOG_2026-12-20.md)。

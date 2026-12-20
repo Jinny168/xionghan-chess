@@ -4,17 +4,15 @@
 
 ## 桌面版（Windows 单文件 EXE）
 
-```bash
-# 在仓库根目录，用现有 spec（packaging/build_windows.spec），不要自创参数
-XIONGHAN_EXE_NAME="匈漢象棋-2.0.3-桌面版" \
-  .venv/Scripts/pyinstaller.exe packaging/build_windows.spec \
-  --noconfirm --distpath release --workpath build/2.0.3
+```powershell
+# 在仓库根目录，直接走统一构建脚本（内部调用 packaging/build_windows.spec）
+.\packaging\build_windows.ps1
 ```
 
-- 产物：`release/匈漢象棋-<版本>-桌面版.exe`（onefile，**2.0.3 实测 63,307,185 B ≈ 60.4 MiB**）
+- 产物：`release/匈漢象棋-<版本>-桌面版.exe`（onefile；**2.4.0 实测 61,978,957 B ≈ 59.1 MiB**）
 - 命名：`匈漢象棋-<版本>-桌面版.exe`；**旧版移进 `release/_old/`**，不在顶层堆叠
 - ⚠️ **覆盖已存在的 exe 会撞 safe-delete**（PyInstaller 走 `os.remove` 被拦，构建在最后一步失败）：
-  `build_windows.ps1:159-166` 已加「先删同名旧产物」前置逻辑，用脚本构建即可绕过
+  `build_windows.ps1` 已加「先删同名旧产物」前置逻辑，用脚本构建即可绕过
 - ⚠️ **exe / zip 不可字节复现**：同一份源码两次 `--clean` 构建字节数会差 ~2 KB、SHA 也不同。
   记录时必须以「某次构建」为限定，不能当作「由源码可复现」
 - 冒活：`python scripts/probe_exe.py "release/<exe>"`（判据是「数据目录被创建 + 进程未即崩」，
@@ -24,6 +22,7 @@ XIONGHAN_EXE_NAME="匈漢象棋-2.0.3-桌面版" \
 
 | 版本 | 内容 | 代码来源 |
 |---|---|---|
+| **2.4.0** | **代码质量审计整改（B0 安全 / B1 边界可靠性 / B2 质量债）+ Q-11 热点拆分 + 版本同步工具 + 桌面版构建/发布** | `b0d9a6d` + 本次收尾提交 |
 | **2.0.3** | **版本线对齐（纠正 2.0.1/2.0.2 造成的版本号倒挂）+ 11/11 五项修复：桌面终局结算弹窗（`to_dict` 补 `finished`）、非法难度报错只说三档、旧档名存储归一、桌面崩溃日志落盘（`crashlog.py`）、Windows asyncio 改 Selector 事件循环** | `06ee382` |
 | 2.0.2 | ⚠️ **无 git 版本提交**（手改 `version_info.txt` 打包，代码基线同 2.0.0；`D:\匈汉象棋\` 有产物但仓库历史查不到） | — |
 | 2.0.1 | ⚠️ **无 git 版本提交**（同上） | — |
@@ -37,9 +36,15 @@ XIONGHAN_EXE_NAME="匈漢象棋-2.0.3-桌面版" \
 | **1.7.2** | **54 子布局（每方 27、12 型，甲/楯 移除）+ 射吃子可越子 + 兵「冲锋/三连」两开关（默认关）** | `243596b` |
 | 1.7.1 | 62 子布局（14 型）+ 射穿子前的规则 | `bd66678` |
 
-> **2.0.3 桌面版经用户实机验证：终局出现结算弹窗**（D-1 修复的直接体感证据）。
+> **2.4.0 桌面版已经 `probe_exe.py` 冒活**（数据目录创建 + 进程存活），并作为 GitHub Release `v2.4.0` 附件发布。
 
-### 当前交付（2026-11-11）
+### 当前交付（2026-12-20 · v2.4.0）
+
+| 产物 | 字节数 | 指纹 | 备注 |
+|---|---|---|---|
+| `匈漢象棋-2.4.0-桌面版.exe` | **61,978,957 B** | `FileVersion/ProductVersion 2.4.0.0`；SHA256 `9A12636B908B51408F79C0A15AD8330F7140FED8962060FDA72E1B3F03E989DC` | onefile，`EXE_PROBE_OK` |
+
+### 历史交付（2026-11-11 · v2.0.3）
 
 | 产物 | 字节数 | 指纹 | 备注 |
 |---|---|---|---|

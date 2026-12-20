@@ -44,19 +44,15 @@ class MCTS:
         self.root_score = root_score
         self.completed_simulations = 0
 
-    def choose_move(self, game: Game, cancel: threading.Event | None = None) -> Move | None:
-        # ⚠️ 时间盒必须在**任何预处理之前**开始：原来 `deadline` 建在 SEE 预处理之后，
-        # 那段完全不受预算约束（实测 12s 预算跑出过 62.6s），且循环里没有 cancel 检查，
-        # 暂停/悔棋都停不下来。这两条一起修。
-        deadline = time.monotonic() + self.time_limit
-        legal = game.rules.legal_moves(game.state)
-        if not legal:
-            return None
-        # The legacy player expanded from policy priors.  In the dependency-
-        # free engine, forcing available captures into the root candidate set
-        # provides the equivalent tactical prior while deeper playouts still
-        # decide which capture is sound.
-        captures = [move for move in legal if game.rules.captured_by_move(game.state, move)]
+    def _root_candidates(
+        self,
+        game: Game,
+        legal: list[Move],
+        captures: list[Move],
+        deadline: float,
+        cancel: threading.Event | None,
+    ) -> list[Move] | None:
+        """按战术先验筛出根候选；被取消时返回 None。"""
         candidates = captures or legal
         if captures and self.root_score is not None:
             # 只对前 `SEE_CANDIDATE_LIMIT` 个吃子做 SEE 估算：吃子很多时，预处理本身
@@ -71,40 +67,70 @@ class MCTS:
                 if self.root_score(game, move) >= 0:
                     safe.append(move)
             candidates = safe or [move for move in legal if move not in captures] or legal
+        return candidates
+
+    def _has_budget(self, deadline: float) -> bool:
+        if self.simulations is None:
+            return time.monotonic() < deadline
+        return self.completed_simulations < self.simulations
+
+    def _run_simulation(
+        self,
+        game: Game,
+        root: _Node,
+        deadline: float,
+        cancel: threading.Event | None,
+    ) -> None:
+        node = root
+        state_game = game
+        path = [node]
+        while node.unexpanded == [] and node.children:
+            # Values are stored from the root player's perspective.  The
+            # opponent therefore minimizes that value while retaining the
+            # same UCB exploration pressure.  This mirrors the alternating
+            # sign back-propagation used by the legacy pure-MCTS engine.
+            maximizing = state_game.state.turn is game.state.turn
+            node = max(node.children, key=lambda child: self._ucb(child, node.visits, maximizing))
+            # 不变式：children 里的节点除根外必有 move（建子节点时已带上），
+            # 根节点不会进这个循环（root.unexpanded 非空）。收窄给 mypy（S2-3）。
+            assert node.move is not None
+            state_game = self._apply(state_game, node.move)
+            path.append(node)
+        if node.unexpanded:
+            move = node.unexpanded.pop(self.random.randrange(len(node.unexpanded)))
+            state_game = self._apply(state_game, move)
+            child = _Node(move=move, parent=node, unexpanded=list(state_game.rules.legal_moves(state_game.state)))
+            node.children.append(child)
+            node = child
+            path.append(node)
+        result = self._rollout(state_game, game.state.turn, deadline, cancel)
+        for item in path:
+            item.visits += 1
+            item.value += result
+        self.completed_simulations += 1
+
+    def choose_move(self, game: Game, cancel: threading.Event | None = None) -> Move | None:
+        # ⚠️ 时间盒必须在**任何预处理之前**开始：原来 `deadline` 建在 SEE 预处理之后，
+        # 那段完全不受预算约束（实测 12s 预算跑出过 62.6s），且循环里没有 cancel 检查，
+        # 暂停/悔棋都停不下来。这两条一起修。
+        deadline = time.monotonic() + self.time_limit
+        legal = game.rules.legal_moves(game.state)
+        if not legal:
+            return None
+        # The legacy player expanded from policy priors.  In the dependency-
+        # free engine, forcing available captures into the root candidate set
+        # provides the equivalent tactical prior while deeper playouts still
+        # decide which capture is sound.
+        captures = [move for move in legal if game.rules.captured_by_move(game.state, move)]
+        candidates = self._root_candidates(game, legal, captures, deadline, cancel)
+        if candidates is None:
+            return None
         root = _Node(unexpanded=list(candidates))
         self.completed_simulations = 0
-        while (self.simulations is None and time.monotonic() < deadline) or (
-            self.simulations is not None and self.completed_simulations < self.simulations
-        ):
+        while self._has_budget(deadline):
             if cancel and cancel.is_set():
                 break
-            node = root
-            state_game = game
-            path = [node]
-            while node.unexpanded == [] and node.children:
-                # Values are stored from the root player's perspective.  The
-                # opponent therefore minimizes that value while retaining the
-                # same UCB exploration pressure.  This mirrors the alternating
-                # sign back-propagation used by the legacy pure-MCTS engine.
-                maximizing = state_game.state.turn is game.state.turn
-                node = max(node.children, key=lambda child: self._ucb(child, node.visits, maximizing))
-                # 不变式：children 里的节点除根外必有 move（建子节点时已带上），
-                # 根节点不会进这个循环（root.unexpanded 非空）。收窄给 mypy（S2-3）。
-                assert node.move is not None
-                state_game = self._apply(state_game, node.move)
-                path.append(node)
-            if node.unexpanded:
-                move = node.unexpanded.pop(self.random.randrange(len(node.unexpanded)))
-                state_game = self._apply(state_game, move)
-                child = _Node(move=move, parent=node, unexpanded=list(state_game.rules.legal_moves(state_game.state)))
-                node.children.append(child)
-                node = child
-                path.append(node)
-            result = self._rollout(state_game, game.state.turn, deadline, cancel)
-            for item in path:
-                item.visits += 1
-                item.value += result
-            self.completed_simulations += 1
+            self._run_simulation(game, root, deadline, cancel)
         return max(root.children, key=lambda child: child.visits).move if root.children else candidates[0]
 
     def _ucb(self, node: _Node, parent_visits: int, maximizing: bool = True) -> float:

@@ -154,6 +154,47 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         tabs = QTabWidget()
         layout.addWidget(tabs, 1)
+        self._create_game_controls(config)
+        self._create_sound_controls(config)
+        self._create_appearance_controls(config)
+        self._create_toggle_controls(config)
+        game_tab = self._build_game_tab()
+        appearance_tab = self._build_appearance_tab()
+        sound_tab = self._build_sound_tab()
+        self._active_profile_id = config["profile"]
+        self._profile_values = {profile_id: profile_rule_values(profile_id) for profile_id in PROFILES}
+        self._profile_values[self._active_profile_id] = profile_rule_values(
+            self._active_profile_id, config.get("rule_options", {})
+        )
+        self.checks = {}
+        options = PROFILES[self._active_profile_id].options.merged(self._profile_values[self._active_profile_id])
+        rule_page = self._build_rule_page(options)
+        # tab 顺序是产品口径，别随手调：对局设置 → 棋子规则 → 界面 → 声音。
+        # 每页都能通过菜单独立打开（`standalone=True`），所以顺序只影响
+        # 默认构造（多标签形态）与 `Ctrl+,` 落在哪一页。
+        tabs.addTab(game_tab, t("settings.game_tab", self.language))
+        tabs.addTab(rule_page, t("settings.piece_rules_tab", self.language))
+        tabs.addTab(appearance_tab, t("settings.appearance_tab", self.language))
+        tabs.addTab(sound_tab, t("settings.sound_tab", self.language))
+        self.profile.currentIndexChanged.connect(self._profile_changed)
+        self._update_piece_availability()
+        self._sync_option_dependencies()
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(t("action.confirm", self.language))
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(t("action.cancel", self.language))
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+        tabs.setCurrentIndex(max(0, min(tabs.count() - 1, int(initial_tab))))
+        self.tabs = tabs
+        if standalone:
+            # 拆成独立窗口：只留当前页。标签栏一藏，它就是一个普通的设置窗口，
+            # 菜单里四个入口各开各的，不用先开总设置再找标签。
+            tabs.tabBar().setVisible(False)
+            self.setWindowTitle(tabs.tabText(tabs.currentIndex()))
+            self.resize(560, min(700, max(360, self.sizeHint().height())))
+
+    def _create_game_controls(self, config: dict) -> None:
         self.profile = QComboBox()
         [self.profile.addItem(t(f"profile.{p.id}", self.language), p.id) for p in PROFILES.values()]
         self.profile.setCurrentIndex(max(0, self.profile.findData(config["profile"])))
@@ -207,6 +248,8 @@ class SettingsDialog(QDialog):
         ]
         self.countdown.addItem(t("option.off", self.language), 0)
         self.countdown.setCurrentIndex(max(0, self.countdown.findData(config.get("countdown_seconds", 30))))
+
+    def _create_sound_controls(self, config: dict) -> None:
         self.sound = QCheckBox(t("settings.sound_effects", self.language))
         self.sound.setChecked(config["sound"])
         self.music = QCheckBox(t("settings.music", self.language))
@@ -225,6 +268,8 @@ class SettingsDialog(QDialog):
         self.music_volume = QSlider(Qt.Orientation.Horizontal)
         self.music_volume.setRange(0, 100)
         self.music_volume.setValue(config.get("music_volume", 40))
+
+    def _create_appearance_controls(self, config: dict) -> None:
         self.theme = QComboBox()
         [
             (self.theme.addItem(t(f"option.theme_{value}", self.language), value))
@@ -267,6 +312,8 @@ class SettingsDialog(QDialog):
                 _item = self.piece_style.model().item(_index)
                 if _item is not None:
                     _item.setEnabled(False)
+
+    def _create_toggle_controls(self, config: dict) -> None:
         self.animations = QCheckBox(t("settings.animation", self.language))
         self.animations.setChecked(config.get("animations", True))
         self.selection_highlight = QCheckBox(t("settings.selection", self.language))
@@ -289,6 +336,7 @@ class SettingsDialog(QDialog):
         self.autosave = QCheckBox(t("settings.autosave_desktop", self.language))
         self.autosave.setChecked(config.get("autosave", True))
 
+    def _build_game_tab(self) -> QWidget:
         game_tab = QWidget()
         game_layout = QVBoxLayout(game_tab)
         # 高对比 / 徽记从「界面」页提到默认设置页首屏：它们是玩家找得到才会用的线索，
@@ -309,9 +357,10 @@ class SettingsDialog(QDialog):
         game_form.addRow(t("desktop.first_move", self.language), self.first_move)
         game_layout.addLayout(game_form)
         game_layout.addWidget(self.autosave)
+        game_layout.addStretch()
+        return game_tab
 
-        # 「界面」与「声音」拆成两页：它们没有共同项，挤在一页里想关掉 BGM 得跟
-        # 字体/主题/棋子风格一起翻（4 个 tab 的顺序由下面统一的 addTab 决定）。
+    def _build_appearance_tab(self) -> QWidget:
         appearance_tab = QWidget()
         appearance_form = QFormLayout(appearance_tab)
         appearance_form.addRow(t("language.label", self.language), self.language_select)
@@ -333,7 +382,9 @@ class SettingsDialog(QDialog):
         appearance_form.addRow(t("settings.capture_hints", self.language), self.capture_hints)
         appearance_form.addRow(t("settings.star_hints", self.language), self.archer_star_hints)
         appearance_form.addRow("棋灵挑衅" if self.language != "en" else "AI taunts", self.taunts)
+        return appearance_tab
 
+    def _build_sound_tab(self) -> QWidget:
         sound_tab = QWidget()
         sound_form = QFormLayout(sound_tab)
         sound_form.addRow(t("settings.sound_effects", self.language), self.sound)
@@ -342,15 +393,9 @@ class SettingsDialog(QDialog):
         sound_form.addRow(t("settings.music", self.language), self.music)
         sound_form.addRow(t("settings.music_style", self.language), self.music_style)
         sound_form.addRow(t("settings.music_volume", self.language), self.music_volume)
+        return sound_tab
 
-        self._active_profile_id = config["profile"]
-        self._profile_values = {profile_id: profile_rule_values(profile_id) for profile_id in PROFILES}
-        self._profile_values[self._active_profile_id] = profile_rule_values(
-            self._active_profile_id, config.get("rule_options", {})
-        )
-        self.checks = {}
-        options = PROFILES[self._active_profile_id].options.merged(self._profile_values[self._active_profile_id])
-        game_layout.addStretch()
+    def _build_rule_page(self, options: object) -> QWidget:
         # 通用裁定（自我将军 / 三次重复）属于**规则**，不属于「开一局怎么开」——
         # 它们留在对局设置页会让「这局判定变了」和「我设了时间」混在一处。
         rule_page = QWidget()
@@ -409,30 +454,7 @@ class SettingsDialog(QDialog):
         scroll.setWidgetResizable(True)
         scroll.setWidget(content)
         rule_layout.addWidget(scroll, 1)
-        # tab 顺序是产品口径，别随手调：对局设置 → 棋子规则 → 界面 → 声音。
-        # 每页都能通过菜单独立打开（`standalone=True`），所以顺序只影响
-        # 默认构造（多标签形态）与 `Ctrl+,` 落在哪一页。
-        tabs.addTab(game_tab, t("settings.game_tab", self.language))
-        tabs.addTab(rule_page, t("settings.piece_rules_tab", self.language))
-        tabs.addTab(appearance_tab, t("settings.appearance_tab", self.language))
-        tabs.addTab(sound_tab, t("settings.sound_tab", self.language))
-        self.profile.currentIndexChanged.connect(self._profile_changed)
-        self._update_piece_availability()
-        self._sync_option_dependencies()
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        buttons.button(QDialogButtonBox.StandardButton.Ok).setText(t("action.confirm", self.language))
-        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText(t("action.cancel", self.language))
-        buttons.accepted.connect(self.accept)
-        buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
-        tabs.setCurrentIndex(max(0, min(tabs.count() - 1, int(initial_tab))))
-        self.tabs = tabs
-        if standalone:
-            # 拆成独立窗口：只留当前页。标签栏一藏，它就是一个普通的设置窗口，
-            # 菜单里四个入口各开各的，不用先开总设置再找标签。
-            tabs.tabBar().setVisible(False)
-            self.setWindowTitle(tabs.tabText(tabs.currentIndex()))
-            self.resize(560, min(700, max(360, self.sizeHint().height())))
+        return rule_page
 
     def open_piece_atlas(self) -> None:
         """打开棋子图谱（与应用菜单「帮助 → 棋子图谱」同一个窗口）。
