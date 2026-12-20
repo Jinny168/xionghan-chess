@@ -19,6 +19,8 @@
 每个房间有递增的 `revision`。客户端消息携带当前版本，版本不一致时服务器拒绝走棋并返回
 最新完整快照。断线重连使用随机令牌恢复座位。
 
+HTTP 层由 `service/http_policy.py` 提供横切策略（中间件顺序 `SecurityHeaders → BodySizeLimit → GZip → RateLimit → 路由`）：全站安全响应头、`/api` 禁缓存（`no-store`）、HTML 重新验证、带 `v=` 的静态资源长缓存、8 MiB 请求体上限与 GZip 压缩；PWA 前端 `webapp/sw.js` 对 `/api` 完全绕过缓存、导航走 network-first、静态资源走 stale-while-revalidate，缓存桶名跟随 `__version__`。
+
 ## 功能
 
 - 五套规则档案及每局自定义规则开关。

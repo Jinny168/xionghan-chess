@@ -1,7 +1,7 @@
 # 文档索引
 
 > 索引本身不是权威内容，只负责指路。**archive 组为历史快照，只读不改，不代表当前实现。**
-> 最后核对日期：2026-12-20，对应基线 HEAD `b5a1227`（本轮 2.2.3 修订见 [CHANGELOG_2.2.3.md](CHANGELOG_2.2.3.md)）。
+> 最后核对日期：2026-12-20，对应基线 HEAD `b5a1227`（本轮 2.3.0 修订见 [CHANGELOG_2.3.0.md](CHANGELOG_2.3.0.md)）。
 
 ## current · 维护中（可更新）
 
@@ -15,7 +15,8 @@
 | [PUZZLE_LIBRARY.md](PUZZLE_LIBRARY.md) | 题库清单（自动生成，勿手改） | ✅ 维护中 |
 | [AUDIT_1.7.5_full.md](AUDIT_1.7.5_full.md) | v1.7.5 全面审计（含 S1–S5 执行记录） | 参考 |
 | [AUDIT_2.2.2_2026-12-20.md](AUDIT_2.2.2_2026-12-20.md) | v2.2.2 全面审计（2026-12-20，最近一次） | 参考 |
-| [ITERATION_PLAN_2026-12-20.md](ITERATION_PLAN_2026-12-20.md) | 2026-12-20 审计轮迭代升级计划（2.2.3） | ✅ 当前 |
+| [ITERATION_PLAN_2026-12-20.md](ITERATION_PLAN_2026-12-20.md) | 2026-12-20 审计轮迭代升级计划（2.2.3） | 参考 |
+| [ITERATION_PLAN_FRONTEND_BACKEND_2026-12-20.md](ITERATION_PLAN_FRONTEND_BACKEND_2026-12-20.md) | 2026-12-20 前后端审计与迭代升级计划（2.3.0） | ✅ 当前 |
 | [RETRO_S4_2026-11-11.md](RETRO_S4_2026-11-11.md) | S4 复盘：五条可复用教训、引用清单、遗留项 | ✅ 维护中 |
 
 ## rules · 规则与棋型
@@ -35,8 +36,9 @@
 | [ANDROID.md](ANDROID.md) | Android 客户端 | ✅ 权威 |
 | [WEBSOCKET_PROTOCOL.md](WEBSOCKET_PROTOCOL.md) | WebSocket 协议契约（现行，随服务端实现更新） | ✅ 权威 |
 | [TROUBLESHOOTING.md](TROUBLESHOOTING.md) | 常见问题 | ✅ 权威 |
-| [CHANGELOG_2.2.3.md](CHANGELOG_2.2.3.md) | 最近一份更新日志（当前 `__version__` = 2.2.3） | ✅ 当前 |
-| [CHANGELOG_2.2.2.md](CHANGELOG_2.2.2.md) | 上一版更新日志（2.2.2） | 参考 |
+| [CHANGELOG_2.3.0.md](CHANGELOG_2.3.0.md) | 最近一份更新日志（当前 `__version__` = 2.3.0） | ✅ 当前 |
+| [CHANGELOG_2.2.3.md](CHANGELOG_2.2.3.md) | 上一版更新日志（2.2.3） | 参考 |
+| [CHANGELOG_2.2.2.md](CHANGELOG_2.2.2.md) | 历史更新日志（2.2.2） | 参考 |
 | [CHANGELOG_2.2.0.md](CHANGELOG_2.2.0.md) | 历史更新日志（2.2.0） | 参考 |
 | [CHANGELOG_2.1.1.md](CHANGELOG_2.1.1.md) | 历史更新日志（2.1.1，批 I） | 参考 |
 | [CHANGELOG_2.1.0.md](CHANGELOG_2.1.0.md) | 历史更新日志（2.1.0，批次 A–E） | 参考 |

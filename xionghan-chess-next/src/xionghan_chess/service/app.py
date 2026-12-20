@@ -22,6 +22,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, BeforeValidator, Field, ValidationError
+from starlette.middleware.gzip import GZipMiddleware
 
 from xionghan_chess import __version__
 from xionghan_chess.core import daily as daily_quiz
@@ -46,6 +47,7 @@ from xionghan_chess.core.storage import game_from_content, game_from_document
 from xionghan_chess.i18n import normalize_language
 
 from .accounts import Account, AccountError, AccountStore
+from .http_policy import MAX_REQUEST_BYTES, BodySizeLimitMiddleware, SecurityHeadersMiddleware
 from .ratelimit import LIMITER, RateLimitMiddleware
 from .rooms import CLIENT_RULE_VERSION_ABSENT, Room, RoomManager, RuleVersionMismatch
 
@@ -105,6 +107,11 @@ app = FastAPI(title="匈汉象棋 API", version=__version__, lifespan=lifespan)
 # `RuntimeError`，而栈在首个请求/启动时就固化了。
 # 语义、取舍与已知风险见 `service/ratelimit.py` 顶部说明。
 app.add_middleware(RateLimitMiddleware, limiter=LIMITER)
+# 后添加的包在外层：SecurityHeaders → BodySizeLimit → GZip → RateLimit → 路由。
+# 这样 413（请求体过大）与 429（限流）也会带安全头；GZip 在限流内侧压缩正常响应。
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_REQUEST_BYTES)
+app.add_middleware(SecurityHeadersMiddleware)
 
 
 @app.exception_handler(RequestValidationError)
